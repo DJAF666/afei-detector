@@ -1,0 +1,17 @@
+family	name	allowed_partners
+a	PROCESS	xkl
+b	THREAD	oln
+k	DEBUGGER	onl
+l	MAPS	nom
+m	FD	ln
+n	CODE	lopmk
+o	CLASS	plnb
+p	STACK	oln
+q	MEMORY_EVENT	rn
+r	RESIDENCY	q
+s	INPUT	tn
+t	EVENT	s
+u	SOCKET	lbo
+v	CLOCK	w
+w	SYSCALL	v
+x	GRAPHICS	lna

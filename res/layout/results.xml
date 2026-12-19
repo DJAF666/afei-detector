@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+    <TextView style="@style/Heading" android:accessibilityHeading="true" android:text="@string/evidence"
+        android:layout_marginStart="4dp" />
+    <TextView android:id="@+id/empty" style="@style/Body" android:textColor="@color/secondary"
+        android:layout_marginTop="8dp" android:layout_marginHorizontal="4dp" />
+    <LinearLayout android:id="@+id/findings" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical" />
+    <LinearLayout style="@style/Panel" android:layout_marginTop="24dp">
+        <TextView style="@style/Heading" android:accessibilityHeading="true" android:text="@string/sources" />
+        <TextView android:id="@+id/source_summary" style="@style/Body" android:layout_marginTop="8dp" />
+        <TextView android:id="@+id/scope_summary" style="@style/Caption" android:layout_marginTop="8dp" />
+        <Button android:id="@+id/sources" style="@style/LinkButton" android:layout_gravity="end"
+            android:layout_marginTop="4dp" android:text="@string/show_sources" />
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,116 @@
+number	id	title	source	period_ms	family	rounds	grade	requires_pair	mode	scope_zh	dex_pc	collector_ms
+1	game_ace_thread_comm	检测到注入器线程特征	process_self	1000	b	3	YELLOW	1	local	本应用线程名特征，非完整签名库	0076	1000
+2	suspicious_processes	异常进程检测	runtime_process	1000	a	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	0085	250
+3	tracer_pid	调试器检测	runtime_process	1000	k	2	RED	0	probe	本进程 TracerPid	0094	250
+4	game_running_su_process	运行中su进程	runtime_process	1000	a	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	00a1	250
+5	root_process	Root进程检测	runtime_process	1000	a	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	00ac	250
+6	root_path_process_features	检测到异常进程特征	runtime_process	1000	a	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	00b7	250
+7	game_frida_processes	Frida进程检测	runtime_process	1000	a	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	00c2	250
+8	game_anti_debug	反调试/信号检测	frida_runtime	2000	k	3	YELLOW	1	local	仅当前进程调试关系与映射库名	00d2	2000
+9	game_zygisk_processes	Zygisk进程检测	runtime_process	1000	a	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	00e2	250
+10	zygisk_threads	Zygisk线程检测	zygisk_runtime	2000	b	3	YELLOW	1	local	本应用可读线程名的四类框架标记，不启动外部查询	00f1	2000
+11	zygisk_tracer_pid	TracerPid检测	zygisk_runtime	2000	k	2	RED	0	probe	本进程 TracerPid，同源诊断合并展示	00ff	2000
+12	zygisk_daemons	Zygisk守护进程	runtime_process	1000	a	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	010f	250
+13	java_debugger	Java调试器状态	java_debugger	1000	k	3	YELLOW	1	probe	Android 调试连接与等待状态	011d	1000
+14	realtime_cgroup_uid_mismatch	检测到cgroup视图不一致（侧信道）	native_realtime	100	a	2	YELLOW	0	local	仅核对本进程专属 cgroup v2 目录中的成员关系和有效 UID	012d	100
+15	realtime_proc_multi_missing	检测到进程视图不一致（侧信道）	native_realtime	100	a	3	YELLOW	0	window	仅离线核对进程目录可见基线与连续缺失窗口，无实时身份报告	0139	100
+16	realtime_gpu_proc_view	检测到GPU进程视图不一致（侧信道）	native_realtime	100	x	2	YELLOW	0	window	仅离线比对进程目录缺失与 GPU 客户端存在的连续窗口	0149	100
+17	realtime_process_visibility_anomaly	检测到进程可见性异常（侧信道）	process_visibility	25	a	3	YELLOW	0	catalog	需原生或系统观察数据，未接入	0159	25
+18	parent_process_execution_views	检测到进程执行视图异常（侧信道）	parent_pages	15000	n	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	016b	15000
+19	process_boundary_tracer	检测到调试关系异常	process_boundary	5000	k	2	RED	0	local	仅读当前进程的 TracerPid，不含逐线程身份与多轮复核	017b	5000
+20	magica_transient_process	Magica瞬时进程	runtime_process	1000	a	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	018b	250
+21	tracer_pid_attached	检测到进程被调试器附加	java_introspection	2000	k	2	RED	0	probe	本进程 TracerPid，同源诊断合并展示	019b	2000
+22	duplicate_core_threads	检测到核心线程重复	injection_threads	2000	b	4	YELLOW	1	local	本应用重复的运行时核心线程名	01a8	2000
+23	frida_thread_names	检测到注入器线程名	injection_threads	2000	b	3	YELLOW	1	local	当前应用可读的线程名	01b4	2000
+24	privileged_terminal_activity	检测到特权终端活动（侧信道）	runtime_process	1000	a	1	RED	0	catalog	需原生或系统观察数据，未接入	01c4	250
+25	ace_misc_memory_access	检测到进程内存异常访问	memory_events	2000	q	3	YELLOW	1	catalog	需原生或系统观察数据，未接入	01d4	100
+26	memory_page_residency_sidechannel	检测到内存页驻留异常（侧信道）	residency	15000	r	3	YELLOW	1	catalog	需原生或系统观察数据，未接入	01e5	15000
+27	memory_access_page_cross	检测到内存访问异常（侧信道）	residency	15000	r	3	YELLOW	1	catalog	需原生或系统观察数据，未接入	01f1	15000
+28	game_injected_libs	注入库检测(maps)	memory_deep	3000	l	3	YELLOW	1	local	当前进程可读的映射库名	0203	3000
+29	game_zygisk_module_injection	Zygisk模块注入(maps)	memory_deep	3000	l	1	RED	0	local	当前进程模块路径及名称	020f	3000
+30	game_smaps_dirty	SMAPS页面异常	memory_deep	3000	l	4	YELLOW	1	local	当前进程库代码页私有脏页，仅作关联信号	021b	3000
+31	game_fd_scan	文件描述符扫描	memory_deep	3000	m	3	YELLOW	1	local	仅本进程可读的可疑文件句柄	022b	3000
+32	game_maps_rwx	Maps RWX段检测	maps	2000	l	4	YELLOW	1	local	本进程非标准 JIT 的可写可执行段	023b	2000
+33	game_maps_memfd	检测到异常匿名内存注入	maps	2000	l	4	YELLOW	1	local	非标准 JIT 的已删除可执行 memfd	0247	2000
+34	game_maps_jit_anomaly	JIT段异常检测	maps	2000	l	4	YELLOW	1	local	本进程非标准命名的可执行 JIT 段	0253	2000
+35	game_maps_ashmem	ASHMEM异常检测	maps	2000	l	4	YELLOW	1	local	本进程非系统可执行共享内存段	025f	2000
+36	game_maps_deleted	Deleted映射检测	maps	2000	l	4	YELLOW	1	local	本进程已删除的可执行文件映射	026b	2000
+37	runtime_injection_native_images	Native注入映像归因	runtime_injection	10000	n	3	YELLOW	1	local	仅本应用共享目录与临时目录的可执行库	027b	10000
+38	runtime_injection_anonymous_code	匿名执行代码检测	runtime_injection	10000	n	3	YELLOW	1	local	仅本进程无文件名的匿名可执行映射	0287	10000
+39	runtime_injection_art_disk	ART代码页磁盘校验	runtime_injection	10000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	0293	10000
+40	runtime_injection_critical_code	关键Native代码页完整性	runtime_injection	10000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	029f	10000
+41	runtime_injection_art_dirty	ART私有脏页	runtime_injection	10000	l	4	YELLOW	1	local	仅本进程 ART 库可执行私有脏页	02af	10000
+42	ace_got_integrity	检测到导入函数指针异常	ace_memory	10000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	02bd	10000
+43	ace_module_views	检测到模块加载视图异常	ace_memory	10000	n	3	YELLOW	1	local	核对本进程系统基础库的链接器和映射视图	02c9	10000
+44	ace_module_code	检测到本地模块代码修改	ace_memory	10000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	02d5	10000
+45	memory_mapping_file	检测到内存映射文件异常	ace_memory	10000	m	3	YELLOW	1	local	仅读本进程 maps 的链接及路径、句柄、链接视图尺寸，使用通用连续计数	02e5	10000
+46	game_ace_fd_exec	检测到注入文件与执行映射关联	process_self	1000	m	3	YELLOW	1	local	本进程可疑句柄与可执行映射同名关联	02f3	1000
+47	fd_scan	FD扫描	fd_runtime	3000	m	3	YELLOW	1	local	本进程文件描述符与执行目标交叉核对	0301	3000
+48	private_memory_page_state	检测到内存页状态异常（侧信道）	parent_pages	15000	n	3	YELLOW	1	catalog	需原生或系统观察数据，未接入	030f	15000
+49	dev_zero_exec_mapping	检测到/dev/zero可执行映射	runtime_artifact	5000	l	3	YELLOW	1	probe	本进程 /dev/zero 可执行映射	031f	5000
+50	fd_unlink_trap	检测到fd删除标记缺失	runtime_artifact	5000	m	3	YELLOW	1	local	仅核对本应用新建并删除的空缓存文件的描述符标记	032d	5000
+51	anon_exec_mapping_named	检测到注入器命名的匿名可执行段	runtime_provenance	3000	l	3	YELLOW	1	local	可疑命名的匿名执行段	033d	3000
+52	deleted_code_handle	检测到已删除注入代码文件句柄	runtime_provenance	3000	m	3	YELLOW	1	local	仅已删除且名称异常的本进程代码句柄	034b	3000
+53	memfd_injector_name	检测到注入器命名的memfd	fd_runtime	3000	l	3	YELLOW	1	local	本进程映射中 memfd 的名称标记，不以打开的句柄代替	0359	3000
+54	kernel_jitcache_signature	JIT缓存注入签名	jit_signature	15000	n	1	RED	0	catalog	已登记原版规则，未接入本地采集	0367	15000
+55	self_module_crc	自身模块完整性校验	self_binary	15000	n	2	RED	0	local	自身已安装包的 DEX 与原生条目 CRC 一致性，非内存校验	0373	15000
+56	game_ace_inline_opcode	检测到原生函数入口修改	process_self	1000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	0381	1000
+57	game_egl_draw_hook	EGL绘制层注入检测	hook_runtime	5000	x	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	0391	5000
+58	game_stack_probe	Stack Trace检测	hook_runtime	5000	p	3	YELLOW	1	local	检测线程当前调用栈	03a3	5000
+59	game_classloader_chain	ClassLoader链检测	hook_runtime	5000	o	3	YELLOW	1	local	应用类加载器链的类型名	03b3	5000
+60	game_xposed_class	Xposed Class加载检测	hook_runtime	5000	o	2	RED	0	local	不初始化类的可见性核对，不读取框架数据	03bf	5000
+61	game_parasite_lsposed	LSPosed Parasite模式	runtime_process	1000	a	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	03cf	250
+62	game_inmemory_dex	InMemoryDEX检测	hook_runtime	5000	o	3	YELLOW	1	probe	本应用类加载器链是否含内存 DEX 加载器	03df	5000
+63	game_hook_libs_linker	Hook库枚举检测	linker	5000	l	3	YELLOW	1	local	仅本进程链接器列出的动态库名称	03ed	5000
+64	game_shadowhook_dobby	ShadowHook/Dobby检测	frida_runtime	2000	l	3	YELLOW	1	local	本进程映射库名称	03fb	2000
+65	shadowhook	ShadowHook检测	hook_attribution	5000	l	3	YELLOW	1	probe	本进程映射文本中的框架名称，不做代码段归因	0409	5000
+66	xposed_cache_attribution	Xposed缓存定向归因	hook_attribution	5000	o	2	RED	0	catalog	已登记原版规则，未接入本地采集	0417	5000
+67	stacktrace_native_flag	栈回溯方法被替换	hook_attribution	5000	n	2	RED	0	probe	核对 Throwable.getStackTrace 的 native 标记，不判定修改原因	0427	5000
+68	xposed_jar_mapping	Xposed桥接包已映射	hook_attribution	5000	l	3	YELLOW	1	local	本进程桥接包映射名称	0437	5000
+69	lsposed_class_loading	LSPosed Class加载检测	lsposed	5000	o	2	RED	0	local	核对 14 个已知类型，排除可识别为本应用安装包来源的类，不初始化	0445	5000
+70	lsposed_bridge_fields	XposedBridge字段检测	lsposed	5000	o	2	RED	0	local	检查可见桥接类的字段和版本方法声明，不初始化或读取成员值	0451	5000
+71	lsposed_stack_enhanced	Stack Trace增强检测	lsposed	5000	p	3	YELLOW	1	local	本进程当前调用栈中的框架类名	045f	5000
+72	lsposed_hook_callback	Hook回调检测	lsposed	5000	o	3	YELLOW	1	local	仅检查本应用默认异常处理器类名的框架标记，无处理器时不判定	046d	5000
+73	lsposed_all_thread_stack	全场线程栈扫描	lsposed	5000	p	3	YELLOW	1	local	本应用可读的 Java 线程调用栈	047b	5000
+74	lsposed_linker_bridge	Linker桥接符号	lsposed_invariants	10000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	0489	10000
+75	lsposed_bridge_ownership	ART桥接归属	lsposed_invariants	10000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	0495	10000
+76	art_jni_table_source	JNI函数表归属	art_methods	10000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	04a1	10000
+77	art_method_native_self	自身方法本地化	art_methods	10000	n	3	YELLOW	1	local	本应用指定 Java 方法修饰符一致性	04ad	10000
+78	art_framework_method_native	框架方法本地化	art_methods	10000	n	3	YELLOW	1	probe	核对 15 个框架方法的 native 标记，系统厂商实现可能不同	04b9	10000
+79	art_bootclass_loader_owner	引导类加载归属	art_methods	10000	o	3	YELLOW	1	local	比较 8 个核心类与 String 的类加载器归属，不初始化类	04c9	10000
+80	runtime_framework_classes	运行时框架类	runtime_framework	5000	o	3	YELLOW	1	local	核对 8 个已知类型，排除可识别为本应用安装包来源的类，不初始化	04d7	5000
+81	runtime_classloader_chain	ClassLoader链上下文	runtime_framework	5000	o	3	YELLOW	1	local	本应用可见线程的上下文加载器、内存 DEX 与应用加载器链，不保存路径	04e3	5000
+82	runtime_exception_handler	异常处理器归属	runtime_framework	5000	o	3	YELLOW	1	local	应用默认异常处理器的类型名	04ef	5000
+83	runtime_framework_maps	检测到运行时框架特征	runtime_framework	5000	l	3	YELLOW	1	local	当前应用映射中的框架标志	04fd	5000
+84	runtime_thread_stacks	线程调用栈框架检测	runtime_framework	5000	p	3	YELLOW	1	local	当前应用可读的 Java 线程栈	050b	5000
+85	runtime_dynamic_proxy	动态代理类检测	runtime_framework	5000	o	3	YELLOW	1	probe	核对应用对象、类加载器、包管理器是否为 Java 动态代理	0519	5000
+86	runtime_activity_manager_proxy	检测到系统服务被动态代理	runtime_framework	5000	o	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	0525	5000
+87	graphics_call_provenance	检测到图形调用来源异常	runtime_provenance_contract	10000	x	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	0535	10000
+88	runtime_method_identity	检测到系统方法身份异常	runtime_provenance_contract	10000	n	2	RED	0	local	对照 8 个公开系统方法的声明和解析结果，不调用方法或读取设置	0543	10000
+89	runtime_signal_source	检测到信号处理器来源异常	runtime_provenance_contract	10000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	054f	10000
+90	ace_branch_protection	检测到分支执行保护异常	ace_execution	15000	n	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	055d	15000
+91	ace_exclusive_execution	检测到指令执行状态异常	ace_execution	15000	n	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	0569	15000
+92	runtime_call_chain	检测到调用链完整性异常	runtime_execution	15000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	0575	15000
+93	hardware_breakpoints	检测到硬件断点	hardware_breakpoints	15000	k	3	YELLOW	1	catalog	已登记原版规则，未接入本地采集	0583	15000
+94	game_signal_handler_integrity	游戏信号处理器完整性	signal_handler	5000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	0593	5000
+95	hardening_signal_disposition	信号处置procfs视图	hardening	10000	n	3	YELLOW	1	probe	本进程关键信号的屏蔽与忽略掩码，捕获状态仅作说明	05a1	10000
+96	zygisk_maps_injection	Zygisk模块注入检测	zygisk_runtime	2000	l	1	RED	0	local	仅本进程模块路径与名称	05b1	2000
+97	binder_ioctl_parity	Binder调用路径一致性	binder_parity	15000	n	2	RED	0	catalog	已登记原版规则，未接入本地采集	05bf	15000
+98	self_tcp_socket_inventory	当前进程TCP Socket	endpoints	5000	u	3	YELLOW	1	inventory	仅统计本进程可读的 TCP 句柄，不判异常	05d0	5000
+99	self_unix_socket_inventory	当前进程Unix Socket	endpoints	5000	u	3	YELLOW	1	inventory	仅统计本进程可读的 Unix 套接字，不判异常	05dc	5000
+100	frida_candidate_ports	检测到调试端口特征	endpoints	5000	u	3	YELLOW	1	catalog	离线版不探测网络端点	05e8	5000
+101	scene_port_pairs	Scene端口对主动探测	endpoints	5000	u	3	YELLOW	1	catalog	离线版不探测网络端点	05f4	5000
+102	frida_protocol	Frida兼容协议探针	endpoints	5000	u	3	YELLOW	1	catalog	离线版不探测网络端点	0600	5000
+103	game_input_device_injection	虚拟输入设备检测	input_devices	3000	s	3	YELLOW	1	probe	系统可见的外接触摸屏，不等同于注入	0611	3000
+104	input_event_integrity	检测到输入事件视图异常	input_events	1000	t	2	YELLOW	0	local	仅前台窗口触摸时间、来源与遮挡状态，不记录坐标	0621	1000
+105	virtual_input_devices	检测到虚拟输入设备	java_introspection	2000	s	3	YELLOW	1	probe	对系统可见的输入设备名做模式匹配，仅保留数量，不判定注入来源	0630	2000
+106	gpu_baseline_sf_render	检测到寄生SF异常渲染特征（实验性）	native_gpu	300	x	6	RED	0	window	仅供离线验证的窗口判定，缺少原生 GPU 槽位数据	0640	100
+107	clock_source_divergence	检测到时钟源推进异常（侧信道）	clock	15000	v	3	YELLOW	1	local	四点比较单调、开机及运行时长的推进量，并在可用时核对日历时钟比值	0651	15000
+108	clock_kernel_cross	内核时钟交叉验证	clock	15000	v	3	YELLOW	1	local	四点核对系统与原生库的单调、开机时钟读数及推进量，非独立内核探测	065d	15000
+109	syscall_timing	检测到Syscall系统接口调用时延异常（侧信道）	syscall_timing	30000	w	3	YELLOW	1	local	本进程时钟调用耗时相对基线，独立阈值	066e	30000
+110	thread_creation_delay	检测到线程创建时延异常（侧信道）	thread_timing	30000	w	3	YELLOW	1	probe	本应用原生线程创建返回耗时，日历与单调时钟均超过五秒才命中	067a	30000
+111	gpu_baseline_gpu_render	检测到GPU进程异常渲染特征	native_gpu	100	x	3	YELLOW	0	window	仅供离线验证的中位数判定，缺少原生 GPU 槽位数据	068a	100
+112	realtime_process_root_domain	检测到进程Root权限域特征	process_status	200	a	1	RED	0	local	仅核对本应用 UID、GID、SELinux 域与能力位，不读取其他进程	069a	200
+113	realtime_pidfd_kill_conflict	检测到PID存在性接口矛盾（侧信道）	process_status	200	a	1	RED	0	window	仅离线核验进程存在性冲突报告的完整性、复核次数和时间窗口	06a6	200
+114	realtime_pid_status_crosscheck	检测到PID跨系统调用状态异常（侧信道）	process_status	200	a	1	RED	0	window	仅离线核验进程跨接口状态的初始读数和三次复核	06b2	200
+115	realtime_sf_cpu_parasitism	检测到异常进程寄生SF！（实验性）	sf_cpu	250	a	8	RED	0	window	仅离线核验已规范化的 SF 与自身 CPU 增量窗口，无原生计时采集	06c0	250

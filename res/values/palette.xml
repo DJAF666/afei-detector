@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="canvas">#F4F5F9</color>
+    <color name="panel">#FFFFFF</color>
+    <color name="ink">#181C28</color>
+    <color name="secondary">#565F71</color>
+    <color name="action">#1853BF</color>
+    <color name="on_action">#FFFFFF</color>
+    <color name="watch">#904700</color>
+    <color name="alert">#B4233A</color>
+    <color name="feedback">#38FFFFFF</color>
+    <bool name="light_bars">true</bool>
+    <style name="MapleBase" parent="@android:style/Theme.Material.Light.NoActionBar" />
+</resources>

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="MapleTheme" parent="MapleBase">
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:statusBarColor">@color/canvas</item>
+        <item name="android:navigationBarColor">@color/canvas</item>
+        <item name="android:windowLightStatusBar">@bool/light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/light_bars</item>
+        <item name="android:colorAccent">@color/action</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:fontFamily">sans-serif</item>
+    </style>
+    <dimen name="gutter">16dp</dimen>
+    <dimen name="panel_inset">20dp</dimen>
+    <dimen name="button_height">52dp</dimen>
+    <dimen name="body_size">17sp</dimen>
+    <dimen name="caption_size">14sp</dimen>
+    <dimen name="section_size">22sp</dimen>
+    <dimen name="display_size">32sp</dimen>
+    <style name="Body">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/ink</item>
+        <item name="android:textSize">@dimen/body_size</item>
+        <item name="android:gravity">start</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+    <style name="Caption" parent="Body">
+        <item name="android:textSize">@dimen/caption_size</item>
+        <item name="android:textColor">@color/secondary</item>
+    </style>
+    <style name="Heading" parent="Body">
+        <item name="android:textSize">@dimen/section_size</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Readout" parent="Body">
+        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textDirection">ltr</item>
+        <item name="android:textSize">@dimen/section_size</item>
+    </style>
+    <style name="Panel">
+        <item name="android:orientation">vertical</item>
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/panel</item>
+        <item name="android:padding">@dimen/panel_inset</item>
+    </style>
+    <style name="LinkButton" parent="@android:style/Widget.Material.Button.Borderless">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">@dimen/button_height</item>
+        <item name="android:minWidth">@dimen/button_height</item>
+        <item name="android:paddingHorizontal">12dp</item>
+        <item name="android:textColor">@color/action</item>
+        <item name="android:textSize">@dimen/body_size</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+</resources>
