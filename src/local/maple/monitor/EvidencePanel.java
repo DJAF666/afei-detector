@@ -216,6 +216,18 @@ final class EvidencePanel {
         return out;
     }
 
+    String printReason(RuleBook.Rule rule, MonitorState state) {
+        Engine.Sample sample = state.snapshot.samples.get(rule.number);
+        if (sample == null) return context.getString(R.string.not_sampled);
+        String value = rule.number == ProcessStatusReport.PIDFD ? pidLabel(state, true)
+                : reading(sample, state.now);
+        if (!sample.fresh(state.now)) {
+            value += "\n" + context.getString(R.string.print_last_detail, sample.value.detail);
+        }
+        if (rule.mode.equals("inventory")) return value;
+        return value + "\n" + context.getString(R.string.field_requirement) + "：" + details.requirement(rule);
+    }
+
     private void appendInactive(SpannableStringBuilder out, String mode, int title, int count) {
         heading(out, context.getString(title, count));
         for (RuleBook.Rule rule : book.rules.values()) {

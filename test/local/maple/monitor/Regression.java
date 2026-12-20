@@ -60,6 +60,8 @@ public final class Regression {
         suite.clockWindows();
         suite.wallRatios();
         suite.reports();
+        suite.assertions += DetectionPrintTest.run(suite.book);
+        suite.assertions += UpdateReleaseTest.run();
         suite.selfCgroup();
         suite.processReports();
         suite.pidChecks();

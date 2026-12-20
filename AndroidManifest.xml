@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.maple.monitor" android:versionCode="2" android:versionName="1.1">
+    package="local.maple.monitor" android:versionCode="4" android:versionName="1.00">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
         android:name=".MonitorApplication"
         android:allowBackup="false"
@@ -14,6 +17,8 @@
         android:resizeableActivity="true"
         android:theme="@style/MapleTheme"
         android:usesCleartextTraffic="false">
+        <provider android:name=".ApkProvider" android:authorities="local.maple.monitor.updates"
+            android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".MonitorService" android:exported="false"
             android:foregroundServiceType="specialUse" android:stopWithTask="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

@@ -34,7 +34,7 @@ def regression(work):
     classes.mkdir()
     run(JDK / 'javac.exe', '--release', '8', '-proc:none', '-encoding', 'UTF-8',
         '-classpath', classes, '-sourcepath', 'src', '-d', classes,
-        Path('test') / PACKAGE_DIR / 'Regression.java')
+        *sorted((ROOT / 'test' / PACKAGE_DIR).glob('*.java')))
     run(JDK / 'java.exe', '-ea', '-cp', classes, PACKAGE + '.Regression')
 
 
@@ -168,7 +168,9 @@ def verify(apk, tools, minimum, target):
     aapt = tools / 'aapt2.exe'
     permissions = run(aapt, 'dump', 'permissions', apk, capture=True).splitlines()
     expected_permissions = {'package: ' + PACKAGE, *(f"uses-permission: name='android.permission.{name}'"
-                             for name in ('FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE', 'POST_NOTIFICATIONS'))}
+                             for name in ('FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE', 'POST_NOTIFICATIONS',
+                                          'INTERNET', 'REQUEST_INSTALL_PACKAGES'))}
+    expected_permissions.add("uses-permission: name='android.permission.WRITE_EXTERNAL_STORAGE' maxSdkVersion='28'")
     if {line.strip() for line in permissions if line.strip()} != expected_permissions:
         raise ValueError('APK permissions differ from the local monitor allowlist: ' + repr(permissions))
     label = ET.parse(ROOT / 'res/values/strings.xml').findtext("string[@name='app_name']")
@@ -179,7 +181,7 @@ def verify(apk, tools, minimum, target):
         if field not in info:
             raise ValueError('APK metadata mismatch: ' + field)
         print(field)
-    print('Verified foreground service and notification permissions only, rule assets, APK entries, CRCs, alignment and native ABIs:',
+    print('Verified monitor, legacy print and explicit updater permissions, rule assets, APK entries, CRCs, alignment and native ABIs:',
           ', '.join(TARGETS))
 
 

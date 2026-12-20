@@ -9,7 +9,7 @@ import android.widget.TextView;
 final class MonitorPanel {
     private final Context context;
     private final TextView phase, title, subtitle, duration, count, triggers, guidance;
-    private final Button action, stop, reset, saveReport;
+    private final Button action, stop, reset, saveReport, printDetection;
 
     MonitorPanel(View view) {
         context = view.getContext();
@@ -24,6 +24,7 @@ final class MonitorPanel {
         stop = view.findViewById(R.id.stop_action);
         reset = view.findViewById(R.id.reset);
         saveReport = view.findViewById(R.id.save_report);
+        printDetection = view.findViewById(R.id.print_detection);
         LinearLayout metrics = view.findViewById(R.id.metrics);
         metrics.addOnLayoutChangeListener((v, left, top, right, bottom, l, t, r, b) -> {
             if (right - left != r - l) arrangeMetrics(metrics, right - left);
@@ -69,9 +70,15 @@ final class MonitorPanel {
         reset.setEnabled(!starting && state.mode != Session.Mode.IDLE);
         reset.setTextColor(context.getColor(reset.isEnabled() ? R.color.action : R.color.secondary));
         saveReport.setVisibility(stopped ? View.VISIBLE : View.GONE);
+        printDetection.setVisibility(View.VISIBLE);
     }
 
-    private static int phase(Session.Mode mode) {
+    void printing(boolean busy) {
+        printDetection.setEnabled(!busy);
+        printDetection.setText(busy ? R.string.print_busy : R.string.print_detection);
+    }
+
+    static int phase(Session.Mode mode) {
         switch (mode) {
             case ACTIVE: return R.string.running;
             case STARTING: return R.string.service_starting;

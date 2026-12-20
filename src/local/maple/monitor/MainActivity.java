@@ -25,21 +25,30 @@ import android.widget.Toast;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 /** 页面拥有刷新回调，不拥有采样任务。 */
 public final class MainActivity extends Activity {
     private static final int REFRESH_MS = 500;
     private static final int SAVE_REPORT = 1;
     private static final int NOTIFICATIONS = 2;
+    private static final int PRINT_STORAGE = 3;
     private static final String ASKED = "asked_notifications";
     private boolean resumed, startOnResume;
-    private Engine.Snapshot pendingReport;
+    private PendingExports pending = new PendingExports();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::render;
     private Session session;
     private MonitorPanel panel;
     private EvidencePanel evidence;
+    private UpdatePanel updates;
     private AlertDialog dialog;
+
+    // 不把带读数的文本放入 Bundle；仅跨配置变化保留尚未完成的显式保存请求。
+    private static final class PendingExports {
+        Engine.Snapshot report;
+        byte[] print;
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -52,7 +61,8 @@ public final class MainActivity extends Activity {
         Button action = summary.findViewById(R.id.action);
         try {
             session = ((MonitorApplication) getApplication()).session();
-            pendingReport = (Engine.Snapshot) getLastNonConfigurationInstance();
+            PendingExports retained = (PendingExports) getLastNonConfigurationInstance();
+            if (retained != null) pending = retained;
         } catch (IOException failure) {
             results.setVisibility(View.GONE);
             showLoadError(summary, action);
@@ -60,12 +70,14 @@ public final class MainActivity extends Activity {
         }
         panel = new MonitorPanel(summary);
         evidence = new EvidencePanel(results, session.book, this::inspect);
+        updates = new UpdatePanel(this, this::printDetection, this::render, state);
         action.setOnClickListener(v -> requestStart());
         summary.findViewById(R.id.stop_action).setOnClickListener(v -> {
             if (session.mode() == Session.Mode.ACTIVE) stopService(new Intent(this, MonitorService.class));
         });
         summary.findViewById(R.id.reset).setOnClickListener(v -> confirmReset());
         summary.findViewById(R.id.save_report).setOnClickListener(v -> chooseFile());
+        summary.findViewById(R.id.print_detection).setOnClickListener(v -> printDetection());
         results.findViewById(R.id.pid_target).setOnClickListener(v -> choosePid());
         results.findViewById(R.id.sources).setOnClickListener(v -> showSources());
         results.findViewById(R.id.inactive).setOnClickListener(v -> showInactive());
@@ -154,15 +166,15 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseFile() {
-        if (pendingReport != null || session.mode() != Session.Mode.STOPPED) return;
+        if (pending.report != null || session.mode() != Session.Mode.STOPPED) return;
         Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("text/plain").putExtra(Intent.EXTRA_LOCAL_ONLY, true)
                 .putExtra(Intent.EXTRA_TITLE, getString(R.string.app_name) + ".txt");
-        pendingReport = session.snapshot();
+        pending.report = session.snapshot();
         try {
             startActivityForResult(create, SAVE_REPORT);
         } catch (ActivityNotFoundException | SecurityException unavailable) {
-            pendingReport = null;
+            pending.report = null;
             Toast.makeText(this, R.string.picker_unavailable, Toast.LENGTH_LONG).show();
         }
     }
@@ -170,16 +182,16 @@ public final class MainActivity extends Activity {
     // 始终保存用户打开选择器时选定的那一轮，不把原始读数写入系统状态包。
     @Override
     public Object onRetainNonConfigurationInstance() {
-        return pendingReport;
+        return pending;
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != SAVE_REPORT) return;
-        Engine.Snapshot frozen = pendingReport;
+        Engine.Snapshot frozen = pending.report;
         boolean ready = frozen != null && session != null;
-        pendingReport = null;
+        pending.report = null;
         if (result != RESULT_OK) return;
         Uri uri = data == null ? null : data.getData();
         if (!ready || uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
@@ -204,8 +216,37 @@ public final class MainActivity extends Activity {
         new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(app, feedback, Toast.LENGTH_LONG).show());
     }
 
+    private void printDetection() {
+        MonitorApplication app = (MonitorApplication) getApplication();
+        if (pending.print != null || app.printing()) return;
+        MonitorState state = MonitorState.capture(session);
+        String text = DetectionPrint.render(session.book, state.snapshot, state.now,
+                getString(MonitorPanel.phase(state.mode)), rule -> evidence.printReason(rule, state),
+                finding -> evidence.details.text(finding).toString());
+        pending.print = text.getBytes(StandardCharsets.UTF_8);
+        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            render();
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, PRINT_STORAGE);
+            return;
+        }
+        finishPrint();
+    }
+
+    private void finishPrint() {
+        byte[] frozen = pending.print;
+        pending.print = null;
+        if (frozen == null) {
+            Toast.makeText(this, R.string.print_lost, Toast.LENGTH_LONG).show();
+            return;
+        }
+        MonitorApplication app = (MonitorApplication) getApplication();
+        if (!app.printDetection(frozen)) Toast.makeText(this, R.string.print_busy, Toast.LENGTH_SHORT).show();
+        render();
+    }
+
     private void requestStart() {
-        if (pendingReport != null) return;
+        if (pending.report != null) return;
         Session.Mode mode = session.mode();
         if (mode == Session.Mode.IDLE) start();
         else if (mode == Session.Mode.STOPPED || mode == Session.Mode.FAILED) {
@@ -217,7 +258,7 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmReset() {
-        if (pendingReport != null) return;
+        if (pending.report != null) return;
         long token = session.epoch();
         dialog = new AlertDialog.Builder(this).setTitle(R.string.reset_title)
                 .setMessage(R.string.reset_message).setNegativeButton(android.R.string.cancel, null)
@@ -247,6 +288,15 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(request, permissions, grants);
+        if (request == PRINT_STORAGE) {
+            if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) finishPrint();
+            else {
+                pending.print = null;
+                Toast.makeText(this, R.string.print_permission, Toast.LENGTH_LONG).show();
+                if (session != null) render();
+            }
+            return;
+        }
         if (request != NOTIFICATIONS || session == null) return;
         if (resumed) start();
         else startOnResume = true;
@@ -257,8 +307,12 @@ public final class MainActivity extends Activity {
         if (!resumed) return;
         MonitorState state = MonitorState.capture(session);
         panel.render(state, session.book.checks);
+        boolean printing = ((MonitorApplication) getApplication()).printing();
+        panel.printing(printing || pending.print != null);
         evidence.render(state);
-        if (state.mode == Session.Mode.ACTIVE || state.mode == Session.Mode.STARTING) {
+        boolean updating = updates.render((dialog == null || !dialog.isShowing()) && !printing
+                && pending.print == null && pending.report == null);
+        if (printing || updating || state.mode == Session.Mode.ACTIVE || state.mode == Session.Mode.STARTING) {
             main.postDelayed(refresh, REFRESH_MS);
         }
     }
@@ -286,6 +340,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         if (session == null) return;
+        updates.resume();
         if (startOnResume) {
             startOnResume = false;
             start();
@@ -294,6 +349,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (updates != null) updates.pause();
         if (dialog != null) {
             dialog.dismiss();
             dialog = null;
@@ -301,5 +357,11 @@ public final class MainActivity extends Activity {
         resumed = false;
         main.removeCallbacks(refresh);
         super.onPause();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        if (updates != null) updates.save(state);
+        super.onSaveInstanceState(state);
     }
 }

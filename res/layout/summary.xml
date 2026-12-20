@@ -38,4 +38,12 @@
     </LinearLayout>
     <Button android:id="@+id/save_report" style="@style/LinkButton" android:layout_width="match_parent"
         android:layout_marginTop="4dp" android:text="@string/save_report" android:visibility="gone" />
+    <Button android:id="@+id/print_detection" style="@style/LinkButton" android:layout_width="match_parent"
+        android:layout_marginTop="4dp" android:text="@string/print_detection" android:visibility="gone" />
+    <TextView android:id="@+id/update_version" style="@style/Caption" android:gravity="center"
+        android:layout_marginTop="@dimen/gutter" />
+    <Button android:id="@+id/update_button" style="@style/LinkButton" android:layout_width="match_parent"
+        android:text="@string/update_check" />
+    <TextView android:id="@+id/update_status" style="@style/Caption" android:gravity="center"
+        android:text="@string/update_source" />
 </LinearLayout>
