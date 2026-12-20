@@ -34,7 +34,6 @@
     <string name="update_error">更新未完成：%1$s。未据此判定当前是否最新。</string>
     <string name="update_install_title">安装更新</string>
     <string name="update_install_records">更新安装会结束当前应用并清空未保存的检测记录。可先打印到下载目录，再点击更新按钮安装。</string>
-    <string name="update_install_message">安装包已完成校验，将打开系统安装确认页。首次使用可能需要允许本应用安装更新。</string>
     <string name="update_install">继续安装</string>
     <string name="update_print_first">先打印记录</string>
     <string name="update_wait_print">正在保存检测打印，请等待保存完成后再安装。</string>

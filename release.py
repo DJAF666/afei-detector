@@ -85,11 +85,40 @@ def source_head():
 
 
 def require_new_tag(tag):
-    if api(f'repos/{REPOSITORY}/releases/tags/{tag}', missing=True) is not None:
+    if release_by_tag(tag) is not None:
         raise RuntimeError('Release already exists; no published or draft assets will be overwritten')
     references = api(f'repos/{REPOSITORY}/git/matching-refs/tags/{tag}')
     if any(item['ref'] == 'refs/tags/' + tag for item in references):
         raise RuntimeError('Git tag already exists; this script never retargets tags')
+
+
+def release_by_tag(tag):
+    matches = []
+    for page in range(1, 101):
+        releases = api(f'repos/{REPOSITORY}/releases?per_page=100&page={page}')
+        matches.extend(item for item in releases if item['tag_name'] == tag)
+        if len(matches) > 1:
+            raise RuntimeError('Multiple releases have the requested tag; select nothing automatically')
+        if len(releases) < 100:
+            return matches[0] if matches else None
+    raise RuntimeError('Release listing exceeds the safety limit')
+
+
+def require_draft(release_id, tag, head):
+    if release_id <= 0:
+        raise ValueError('Draft release id must be positive')
+    draft = api(f'repos/{REPOSITORY}/releases/{release_id}')
+    if (not draft['draft'] or draft['prerelease'] or draft['tag_name'] != tag
+            or draft['target_commitish'] != head):
+        raise RuntimeError('Draft tag, target commit or publication state differs from the intended source')
+    return draft
+
+
+def require_empty_draft(release_id, tag, head):
+    draft = require_draft(release_id, tag, head)
+    if draft['assets']:
+        raise RuntimeError('Draft already has assets; inspect it manually, nothing will be replaced')
+    return draft
 
 
 def display_tuple(name):
@@ -135,9 +164,10 @@ def create_draft(name, tag, head):
     notes = f'阿飞检测 {name}\n源码提交：{head}\n附带 APK 与应用更新元信息。安装需要系统确认。'
     run('gh', 'release', 'create', tag, '--repo', REPOSITORY, '--draft', '--target', head,
         '--title', '阿飞检测 ' + name, '--notes', notes)
-    draft = api(f'repos/{REPOSITORY}/releases/tags/{tag}')
-    if not draft['draft'] or draft['tag_name'] != tag or draft['target_commitish'] != head:
+    draft = release_by_tag(tag)
+    if draft is None:
         raise RuntimeError('Created draft does not match the intended source commit')
+    require_draft(draft['id'], tag, head)
     return draft['id']
 
 
@@ -165,17 +195,29 @@ def verify_assets(release_id, size, digest):
         raise RuntimeError('Required release asset is missing')
 
 
-def publish(name, code, tag):
+def upload_empty_draft(release_id, tag, head, size, digest):
+    require_empty_draft(release_id, tag, head)
+    upload_assets(tag)
+    verify_assets(release_id, size, digest)
+
+
+def publish(name, code, tag, resume_id=None):
     head = source_head()
-    require_new_tag(tag)
+    if resume_id is None:
+        require_new_tag(tag)
+    else:
+        existing = release_by_tag(tag)
+        if existing is None or existing['id'] != resume_id:
+            raise RuntimeError('Requested draft is not the unique release for the current tag')
+        require_empty_draft(resume_id, tag, head)
     require_increasing(name, code)
     subprocess.run([sys.executable, '-B', '-X', 'utf8', str(ROOT / 'build.py')], cwd=ROOT, check=True)
     if source_head() != head or manifest_version() != (name, code, tag):
         raise RuntimeError('Source changed during the release build')
     size, digest = prepare(name, code, tag)
-    release_id = create_draft(name, tag, head)
-    upload_assets(tag)
-    verify_assets(release_id, size, digest)
+    release_id = create_draft(name, tag, head) if resume_id is None else resume_id
+    upload_empty_draft(release_id, tag, head, size, digest)
+    require_draft(release_id, tag, head)
     release = api(f'repos/{REPOSITORY}/releases/{release_id}', '--method', 'PATCH',
                   '-F', 'draft=false', '-f', 'make_latest=true')
     if release['draft'] or release['prerelease'] or release['tag_name'] != tag:
@@ -191,12 +233,14 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--prepare-only', action='store_true', help='Only verify local APK metadata and write build/update.properties')
     mode.add_argument('--publish', action='store_true', help='Verify pushed source, build, draft, upload, verify and publish as Latest')
+    mode.add_argument('--resume-draft', type=int, metavar='ID',
+                      help='Explicitly resume a matching empty draft; existing assets always stop publication')
     args = parser.parse_args()
     name, code, tag = manifest_version()
     if args.prepare_only:
         prepare(name, code, tag)
     else:
-        publish(name, code, tag)
+        publish(name, code, tag, args.resume_draft)
 
 
 if __name__ == '__main__':

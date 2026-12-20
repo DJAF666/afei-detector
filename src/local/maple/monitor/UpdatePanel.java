@@ -94,11 +94,15 @@ final class UpdatePanel {
         if (task.view().state != UpdateTask.State.READY) return;
         boolean records = session.mode() == Session.Mode.ACTIVE || session.mode() == Session.Mode.STARTING
                 || !session.snapshot().samples.isEmpty();
+        if (!records) {
+            requestInstaller();
+            return;
+        }
         AlertDialog.Builder prompt = new AlertDialog.Builder(activity).setTitle(R.string.update_install_title)
-                .setMessage(records ? R.string.update_install_records : R.string.update_install_message)
+                .setMessage(R.string.update_install_records)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.update_install, (d, which) -> requestInstaller());
-        if (records) prompt.setNeutralButton(R.string.update_print_first, (d, which) -> print.run());
+                .setPositiveButton(R.string.update_install, (d, which) -> requestInstaller())
+                .setNeutralButton(R.string.update_print_first, (d, which) -> print.run());
         dialog = prompt.show();
     }
 

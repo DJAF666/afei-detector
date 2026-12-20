@@ -45,3 +45,17 @@ python -B -X utf8 release.py --publish
 发布脚本会再次运行完整 `build.py`，核对源码没有在构建中改变，创建指向该提交的草稿，上传并核验两个资产的名称、大小及 GitHub 提供的摘要，然后转正式发布并设置为 Latest。
 
 旧 Release 没有更新元信息时，只允许 `1.00/code4` 的一次基础迁移；此后依据最新元信息检查显示版本和内部版本号均递增。发布过程中如失败，先检查保留草稿，不盲目重复建同名 Release。
+
+## 明确恢复草稿
+
+GitHub 的按 tag 查询接口不保证返回草稿；发布脚本按分页 Release 列表识别同名正式版本和草稿。已存在草稿不会被普通 `--publish` 覆盖。
+
+核对草稿 ID 后，可明确恢复：
+
+```powershell
+python -B -X utf8 release.py --resume-draft 489782954
+```
+
+ID 仅为本次失败草稿的记录，后续应使用当次实际 ID。恢复要求草稿未发布、不是预发布，tag 与当前版本一致，`target_commitish` 与已同步的本地 HEAD 完全相同。脚本不会修改草稿 target 或 tag。
+
+恢复仅接受资产为空的草稿，仍会完整构建后上传。草稿只要已有任何资产就会停止并要求人工核对，不续传、不替换，也不覆盖。回归命令：`python -B -X utf8 test/release_test.py`。
