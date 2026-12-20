@@ -38,8 +38,8 @@ final class GitHubUpdates {
             if (!UpdateRelease.validTag(tag)) throw new IOException("Unsupported release tag");
             JSONObject metadata = asset(release, METADATA_NAME);
             String metadataUrl = UpdateRelease.assetUrl(REPOSITORY, tag, METADATA_NAME);
-            validateAsset(metadata, metadataUrl, UpdateRelease.MAX_METADATA_BYTES);
-            UpdateRelease result = UpdateRelease.parse(readText(metadataUrl, UpdateRelease.MAX_METADATA_BYTES), tag, REPOSITORY);
+            String metadataApi = validateAsset(metadata, metadataUrl, UpdateRelease.MAX_METADATA_BYTES);
+            UpdateRelease result = UpdateRelease.parse(readText(metadataApi, UpdateRelease.MAX_METADATA_BYTES), tag, REPOSITORY);
             JSONObject apk = asset(release, UpdateRelease.APK_NAME);
             validateAsset(apk, result.downloadUrl, UpdateRelease.MAX_APK_BYTES);
             if (apk.getLong("size") != result.apkSize) throw new IOException("Release APK size mismatch");
@@ -62,10 +62,30 @@ final class GitHubUpdates {
         return result;
     }
 
-    private static void validateAsset(JSONObject asset, String url, long maximum) throws JSONException, IOException {
+    private static String validateAsset(JSONObject asset, String url, long maximum) throws JSONException, IOException {
         long size = asset.getLong("size");
         if (size <= 0 || size > maximum || !url.equals(asset.getString("browser_download_url"))) {
             throw new IOException("Invalid release asset");
+        }
+        String apiUrl = UpdateRelease.assetApiUrl(REPOSITORY, asset.getLong("id"));
+        if (!apiUrl.equals(asset.getString("url"))) throw new IOException("Invalid release asset API URL");
+        return apiUrl;
+    }
+
+    private static String apkApiUrl(UpdateRelease expected) throws IOException {
+        String endpoint = "https://api.github.com/repos/" + REPOSITORY + "/releases/tags/" + expected.tag;
+        try {
+            JSONObject release = new JSONObject(readText(endpoint, MAX_RELEASE_BYTES));
+            if (release.getBoolean("draft") || release.getBoolean("prerelease")
+                    || !expected.tag.equals(release.getString("tag_name"))) {
+                throw new IOException("Downloaded release identity changed");
+            }
+            JSONObject apk = asset(release, UpdateRelease.APK_NAME);
+            String apiUrl = validateAsset(apk, expected.downloadUrl, UpdateRelease.MAX_APK_BYTES);
+            if (apk.getLong("size") != expected.apkSize) throw new IOException("Release APK size changed");
+            return apiUrl;
+        } catch (JSONException malformed) {
+            throw new IOException("Malformed GitHub release", malformed);
         }
     }
 
@@ -78,7 +98,7 @@ final class GitHubUpdates {
         File target = new File(directory, UpdateRelease.APK_NAME);
         File staging = File.createTempFile("afei-update-", ".part", directory);
         try {
-            downloadFile(release, staging);
+            downloadFile(release, apkApiUrl(release), staging);
             release.verify(staging);
             Files.move(staging.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);
@@ -88,8 +108,8 @@ final class GitHubUpdates {
         }
     }
 
-    private static void downloadFile(UpdateRelease release, File staging) throws IOException {
-        HttpURLConnection connection = open(release.downloadUrl);
+    private static void downloadFile(UpdateRelease release, String apiUrl, File staging) throws IOException {
+        HttpURLConnection connection = open(apiUrl);
         try {
             long length = connection.getContentLengthLong();
             if (length >= 0 && length != release.apkSize) throw new IOException("Download length mismatch");
@@ -135,7 +155,7 @@ final class GitHubUpdates {
             connection.setReadTimeout(20_000);
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("User-Agent", "AfeiDetector-Updater");
-            connection.setRequestProperty("Accept", "application/vnd.github+json, application/octet-stream, text/plain");
+            connection.setRequestProperty("Accept", accept(current));
             connection.setRequestProperty("Accept-Encoding", "identity");
             try {
                 int status = connection.getResponseCode();
@@ -155,6 +175,13 @@ final class GitHubUpdates {
 
     private static boolean redirect(int status) {
         return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    }
+
+    private static String accept(URL url) {
+        boolean assetApi = "api.github.com".equals(url.getHost())
+                && url.getPath().matches("/repos/" + REPOSITORY + "/releases/assets/[1-9][0-9]*");
+        return "api.github.com".equals(url.getHost()) && !assetApi
+                ? "application/vnd.github+json" : "application/octet-stream";
     }
 
     private static void validateUrl(URL url) throws IOException {

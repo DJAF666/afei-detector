@@ -88,6 +88,11 @@ final class UpdateRelease {
         return "https://github.com/" + repository + "/releases/download/" + tag + "/" + file;
     }
 
+    static String assetApiUrl(String repository, long assetId) throws IOException {
+        if (!validRepository(repository) || assetId <= 0) throw new IOException("Invalid release asset identity");
+        return "https://api.github.com/repos/" + repository + "/releases/assets/" + assetId;
+    }
+
     boolean newerThan(long installedCode) { return versionCode > installedCode; }
 
     void verify(File file) throws IOException {

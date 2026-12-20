@@ -19,6 +19,7 @@ final class UpdateReleaseTest {
         suite.versions();
         suite.malformed();
         suite.identity();
+        suite.assetApi();
         suite.downloadedFiles();
         return suite.assertions;
     }
@@ -91,6 +92,21 @@ final class UpdateReleaseTest {
     private void invalid(String text, String label) throws IOException {
         try { parse(text); throw new AssertionError(label); }
         catch (IOException expected) { check(true, label); }
+    }
+
+    private void assetApi() throws IOException {
+        check(UpdateRelease.assetApiUrl(REPOSITORY, 123).equals(
+                "https://api.github.com/repos/DJAF666/afei-detector/releases/assets/123"), "official asset API URL");
+        check(UpdateRelease.assetApiUrl(REPOSITORY, Long.MAX_VALUE).endsWith("/9223372036854775807"),
+                "asset identifier is not truncated to int");
+        for (long id : new long[]{0, -1}) {
+            try { UpdateRelease.assetApiUrl(REPOSITORY, id); throw new AssertionError("invalid asset id accepted"); }
+            catch (IOException expected) { check(true, "positive asset identifier required"); }
+        }
+        for (String repository : new String[]{null, "owner/repo/other"}) {
+            try { UpdateRelease.assetApiUrl(repository, 123); throw new AssertionError("invalid API repository accepted"); }
+            catch (IOException expected) { check(true, "asset API repository bounded"); }
+        }
     }
 
     private void downloadedFiles() throws IOException {
