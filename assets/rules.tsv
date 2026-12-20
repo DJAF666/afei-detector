@@ -104,13 +104,13 @@ number	id	title	source	period_ms	family	rounds	grade	requires_pair	mode	scope_zh
 103	game_input_device_injection	虚拟输入设备检测	input_devices	3000	s	3	YELLOW	1	probe	系统可见的外接触摸屏，不等同于注入	0611	3000
 104	input_event_integrity	检测到输入事件视图异常	input_events	1000	t	2	YELLOW	0	local	仅前台窗口触摸时间、来源与遮挡状态，不记录坐标	0621	1000
 105	virtual_input_devices	检测到虚拟输入设备	java_introspection	2000	s	3	YELLOW	1	probe	对系统可见的输入设备名做模式匹配，仅保留数量，不判定注入来源	0630	2000
-106	gpu_baseline_sf_render	检测到寄生SF异常渲染特征（实验性）	native_gpu	300	x	6	RED	0	window	仅供离线验证的窗口判定，缺少原生 GPU 槽位数据	0640	100
+106	gpu_baseline_sf_render	检测到寄生SF异常渲染特征（实验性）	native_gpu	300	x	6	RED	0	local	排除自身后，比较同一 KGSL 槽的完成速率和 SOP 变化速率；不确认进程身份	0640	100
 107	clock_source_divergence	检测到时钟源推进异常（侧信道）	clock	15000	v	3	YELLOW	1	local	四点比较单调、开机及运行时长的推进量，并在可用时核对日历时钟比值	0651	15000
 108	clock_kernel_cross	内核时钟交叉验证	clock	15000	v	3	YELLOW	1	local	四点核对系统与原生库的单调、开机时钟读数及推进量，非独立内核探测	065d	15000
 109	syscall_timing	检测到Syscall系统接口调用时延异常（侧信道）	syscall_timing	30000	w	3	YELLOW	1	local	本进程时钟调用耗时相对基线，独立阈值	066e	30000
 110	thread_creation_delay	检测到线程创建时延异常（侧信道）	thread_timing	30000	w	3	YELLOW	1	probe	本应用原生线程创建返回耗时，日历与单调时钟均超过五秒才命中	067a	30000
-111	gpu_baseline_gpu_render	检测到GPU进程异常渲染特征	native_gpu	100	x	3	YELLOW	0	window	仅供离线验证的中位数判定，缺少原生 GPU 槽位数据	068a	100
+111	gpu_baseline_gpu_render	检测到GPU进程异常渲染特征	native_gpu	100	x	3	YELLOW	0	local	排除自身后，核对同一 KGSL 槽的完成速率中位数；排除本窗 SF 特征，不确认进程身份	068a	100
 112	realtime_process_root_domain	检测到进程Root权限域特征	process_status	200	a	1	RED	0	local	仅核对本应用 UID、GID、SELinux 域与能力位，不读取其他进程	069a	200
-113	realtime_pidfd_kill_conflict	检测到PID存在性接口矛盾（侧信道）	process_status	200	a	1	RED	0	window	仅离线核验进程存在性冲突报告的完整性、复核次数和时间窗口	06a6	200
+113	realtime_pidfd_kill_conflict	检测到PID存在性接口矛盾（侧信道）	process_status	200	a	5	RED	0	local	合并系统列表与有界 native PID 数值发现，排除自身；约每秒独立复核，不发送实际信号	06a6	200
 114	realtime_pid_status_crosscheck	检测到PID跨系统调用状态异常（侧信道）	process_status	200	a	1	RED	0	window	仅离线核验进程跨接口状态的初始读数和三次复核	06b2	200
 115	realtime_sf_cpu_parasitism	检测到异常进程寄生SF！（实验性）	sf_cpu	250	a	8	RED	0	window	仅离线核验已规范化的 SF 与自身 CPU 增量窗口，无原生计时采集	06c0	250

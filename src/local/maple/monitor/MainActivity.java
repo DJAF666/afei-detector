@@ -1,36 +1,39 @@
 package local.maple.monitor;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.text.InputType;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
+import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 
-import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
-import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
-
-/** 会话只属于当前前台页面；离开后不自动重新采集。 */
+/** 页面拥有刷新回调，不拥有采样任务。 */
 public final class MainActivity extends Activity {
-    private static final int TWO_PANES_DP = 640;
     private static final int REFRESH_MS = 500;
     private static final int SAVE_REPORT = 1;
-    private boolean choosingFile;
+    private static final int NOTIFICATIONS = 2;
+    private static final String ASKED = "asked_notifications";
+    private boolean resumed, startOnResume;
+    private Engine.Snapshot pendingReport;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = this::render;
     private Session session;
@@ -43,48 +46,29 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         setContentView(R.layout.activity_main);
         findViewById(R.id.help).setOnClickListener(v -> showHelp());
-        LinearLayout panes = findViewById(R.id.panes);
-        boolean wide = getResources().getConfiguration().screenWidthDp >= TWO_PANES_DP;
-        LinearLayout first = column(panes, false, wide);
-        View summary = getLayoutInflater().inflate(R.layout.summary, first, false);
-        first.addView(summary);
+        findViewById(R.id.back).setOnClickListener(v -> finish());
+        View summary = findViewById(R.id.overview);
+        View results = findViewById(R.id.results);
         Button action = summary.findViewById(R.id.action);
         try {
-            session = (Session) getLastNonConfigurationInstance();
-            choosingFile = session != null;
-            if (!choosingFile) session = new Session(this, readBook());
+            session = ((MonitorApplication) getApplication()).session();
+            pendingReport = (Engine.Snapshot) getLastNonConfigurationInstance();
         } catch (IOException failure) {
+            results.setVisibility(View.GONE);
             showLoadError(summary, action);
             return;
         }
-        LinearLayout last = wide ? column(panes, true, false) : first;
-        View results = getLayoutInflater().inflate(R.layout.results, last, false);
-        if (!wide) results.setPadding(0, getResources().getDimensionPixelSize(R.dimen.gutter) * 3 / 2, 0, 0);
-        last.addView(results);
         panel = new MonitorPanel(summary);
-        evidence = new EvidencePanel(results, session.book);
-        action.setOnClickListener(v -> toggle());
+        evidence = new EvidencePanel(results, session.book, this::inspect);
+        action.setOnClickListener(v -> requestStart());
+        summary.findViewById(R.id.stop_action).setOnClickListener(v -> {
+            if (session.mode() == Session.Mode.ACTIVE) stopService(new Intent(this, MonitorService.class));
+        });
+        summary.findViewById(R.id.reset).setOnClickListener(v -> confirmReset());
         summary.findViewById(R.id.save_report).setOnClickListener(v -> chooseFile());
+        results.findViewById(R.id.pid_target).setOnClickListener(v -> choosePid());
         results.findViewById(R.id.sources).setOnClickListener(v -> showSources());
-    }
-
-    private LinearLayout column(LinearLayout panes, boolean sharedStart, boolean sharedEnd) {
-        int gutter = getResources().getDimensionPixelSize(R.dimen.gutter);
-        ScrollView scroll = new ScrollView(this);
-        panes.addView(scroll, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1));
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPaddingRelative(sharedStart ? gutter / 2 : gutter, gutter / 2,
-                sharedEnd ? gutter / 2 : gutter, 2 * gutter);
-        scroll.addView(column, MATCH_PARENT, WRAP_CONTENT);
-        return column;
-    }
-
-    private RuleBook readBook() throws IOException {
-        try (InputStream rules = getAssets().open("rules.tsv");
-             InputStream families = getAssets().open("families.tsv")) {
-            return new RuleBook(rules, families);
-        }
+        results.findViewById(R.id.inactive).setOnClickListener(v -> showInactive());
     }
 
     private void showLoadError(View summary, Button action) {
@@ -93,9 +77,9 @@ public final class MainActivity extends Activity {
         status.setTextColor(getColor(R.color.alert));
         ((TextView) summary.findViewById(R.id.context)).setText(R.string.rule_error_detail);
         summary.findViewById(R.id.metrics).setVisibility(View.GONE);
-        summary.findViewById(R.id.strip_title).setVisibility(View.GONE);
-        summary.findViewById(R.id.strip).setVisibility(View.GONE);
-        summary.findViewById(R.id.strip_legend).setVisibility(View.GONE);
+        summary.findViewById(R.id.phase_row).setVisibility(View.GONE);
+        summary.findViewById(R.id.stop_action).setVisibility(View.GONE);
+        summary.findViewById(R.id.guidance).setVisibility(View.GONE);
         action.setText(R.string.retry);
         action.setOnClickListener(v -> recreate());
     }
@@ -106,6 +90,49 @@ public final class MainActivity extends Activity {
                 .setPositiveButton(android.R.string.ok, null).show();
     }
 
+    private void choosePid() {
+        long token = session.epoch();
+        if (session.mode() != Session.Mode.ACTIVE) return;
+        int current = session.targetPid();
+        EditText input = new EditText(this);
+        // 仅提示数字键盘，不让数字过滤器把粘贴的负数或小数改成另一个有效号码。
+        input.setRawInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);
+        input.setSaveEnabled(false);
+        input.setHint(R.string.pid_hint);
+        AlertDialog.Builder prompt = new AlertDialog.Builder(this).setTitle(R.string.pid_choose)
+                .setMessage(R.string.pid_prompt).setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, null);
+        if (current != PidWindow.AUTO) {
+            input.setText(Integer.toString(current));
+            input.selectAll();
+            prompt.setNeutralButton(R.string.pid_auto, (d, which) -> applyPid(token, PidWindow.AUTO));
+        }
+        AlertDialog picker = prompt.create();
+        int inset = getResources().getDimensionPixelSize(R.dimen.panel_inset);
+        picker.setView(input, inset, 0, inset, 0);
+        dialog = picker;
+        picker.show();
+        picker.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            int pid = PidWindow.parseTarget(input.getText().toString());
+            if (pid < 0) {
+                input.setError(getString(R.string.pid_invalid, ProcessStatusReport.MAX_PID));
+                return;
+            }
+            if (pid == android.os.Process.myPid()) {
+                input.setError(getString(R.string.pid_self));
+                return;
+            }
+            picker.dismiss();
+            applyPid(token, pid);
+        });
+    }
+
+    private void applyPid(long token, int pid) {
+        if (!session.selectPid(token, pid)) Toast.makeText(this, R.string.pid_ended, Toast.LENGTH_SHORT).show();
+        render();
+    }
+
     private void showSources() {
         MonitorState state = MonitorState.capture(session);
         dialog = new AlertDialog.Builder(this)
@@ -114,32 +141,45 @@ public final class MainActivity extends Activity {
                 .setPositiveButton(android.R.string.ok, null).show();
     }
 
+    private void showInactive() {
+        dialog = new AlertDialog.Builder(this).setTitle(R.string.inactive)
+                .setMessage(evidence.inactiveDetails()).setPositiveButton(android.R.string.ok, null).show();
+    }
+
+    private void inspect(Engine.Finding finding) {
+        dialog = new AlertDialog.Builder(this).setTitle(R.string.evidence)
+                .setMessage(evidence.details.text(finding))
+                .setNeutralButton(R.string.copy, (d, which) -> evidence.details.copy(finding))
+                .setPositiveButton(android.R.string.ok, null).show();
+    }
+
     private void chooseFile() {
-        if (choosingFile || session.mode() != Session.Mode.STOPPED) return;
+        if (pendingReport != null || session.mode() != Session.Mode.STOPPED) return;
         Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("text/plain").putExtra(Intent.EXTRA_LOCAL_ONLY, true)
                 .putExtra(Intent.EXTRA_TITLE, getString(R.string.app_name) + ".txt");
-        choosingFile = true;
+        pendingReport = session.snapshot();
         try {
             startActivityForResult(create, SAVE_REPORT);
         } catch (ActivityNotFoundException | SecurityException unavailable) {
-            choosingFile = false;
+            pendingReport = null;
             Toast.makeText(this, R.string.picker_unavailable, Toast.LENGTH_LONG).show();
         }
     }
 
-    // 文件选择器会暂停本页。只跨配置变化保留这份停止的会话，不把读数存入系统状态包。
+    // 始终保存用户打开选择器时选定的那一轮，不把原始读数写入系统状态包。
     @Override
     public Object onRetainNonConfigurationInstance() {
-        return choosingFile ? session : null;
+        return pendingReport;
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != SAVE_REPORT) return;
-        boolean ready = choosingFile && session != null && session.mode() == Session.Mode.STOPPED;
-        choosingFile = false;
+        Engine.Snapshot frozen = pendingReport;
+        boolean ready = frozen != null && session != null;
+        pendingReport = null;
         if (result != RESULT_OK) return;
         Uri uri = data == null ? null : data.getData();
         if (!ready || uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
@@ -148,8 +188,7 @@ public final class MainActivity extends Activity {
         }
         Context app = getApplicationContext();
         RuleBook book = session.book;
-        Engine.Snapshot frozen = session.snapshot();
-        new Thread(() -> saveReport(app, uri, book, frozen), "MapleReport").start();
+        new Thread(() -> saveReport(app, uri, book, frozen), "阿飞检测").start();
     }
 
     private static void saveReport(Context app, Uri uri, RuleBook book, Engine.Snapshot frozen) {
@@ -165,45 +204,92 @@ public final class MainActivity extends Activity {
         new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(app, feedback, Toast.LENGTH_LONG).show());
     }
 
-    private void toggle() {
-        if (choosingFile) return;
+    private void requestStart() {
+        if (pendingReport != null) return;
         Session.Mode mode = session.mode();
-        if (mode == Session.Mode.ACTIVE) {
-            session.finish(Session.Mode.STOPPED);
-            render();
-        } else if (mode == Session.Mode.STOPPED || mode == Session.Mode.FAILED) {
+        if (mode == Session.Mode.IDLE) start();
+        else if (mode == Session.Mode.STOPPED || mode == Session.Mode.FAILED) {
             dialog = new AlertDialog.Builder(this).setTitle(R.string.restart_title)
                     .setMessage(R.string.restart_message)
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(R.string.restart, (d, which) -> start()).show();
-        } else {
-            start();
         }
     }
 
+    private void confirmReset() {
+        if (pendingReport != null) return;
+        long token = session.epoch();
+        dialog = new AlertDialog.Builder(this).setTitle(R.string.reset_title)
+                .setMessage(R.string.reset_message).setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.reset, (d, which) -> {
+                    if (session.epoch() != token || session.mode() == Session.Mode.STARTING) return;
+                    if (session.mode() == Session.Mode.ACTIVE) {
+                        stopService(new Intent(this, MonitorService.class));
+                        session.stop(token);
+                    }
+                    session.clear();
+                    render();
+                }).show();
+    }
+
     private void start() {
-        session.start();
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean(ASKED, false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean(ASKED, true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
+            return;
+        }
+        MonitorService.launch(this, session);
         render();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(request, permissions, grants);
+        if (request != NOTIFICATIONS || session == null) return;
+        if (resumed) start();
+        else startOnResume = true;
     }
 
     private void render() {
         main.removeCallbacks(refresh);
+        if (!resumed) return;
         MonitorState state = MonitorState.capture(session);
         panel.render(state, session.book.checks);
         evidence.render(state);
-        if (state.mode == Session.Mode.ACTIVE) main.postDelayed(refresh, REFRESH_MS);
+        if (state.mode == Session.Mode.ACTIVE || state.mode == Session.Mode.STARTING) {
+            main.postDelayed(refresh, REFRESH_MS);
+        }
     }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
-        if (session != null) session.touch(event);
+        InputWindow input = session == null ? null : session.input();
+        if (input != null && event.getPointerCount() > 0) observe(input, event);
         return super.dispatchTouchEvent(event);
+    }
+
+    private static void observe(InputWindow input, MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE
+                && action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_POINTER_DOWN
+                && action != MotionEvent.ACTION_POINTER_UP) return;
+        boolean touchscreen = event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN);
+        if (!touchscreen && event.getSource() != InputDevice.SOURCE_UNKNOWN) return;
+        int flags = MotionEvent.FLAG_WINDOW_IS_OBSCURED | MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED;
+        input.observe(SystemClock.uptimeMillis(), event.getEventTime(), touchscreen, (event.getFlags() & flags) != 0);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (session != null) render();
+        resumed = true;
+        if (session == null) return;
+        if (startOnResume) {
+            startOnResume = false;
+            start();
+        } else render();
     }
 
     @Override
@@ -212,17 +298,8 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             dialog = null;
         }
-        if (session != null && !choosingFile) {
-            session.finish(Session.Mode.IDLE);
-            render();
-        }
-        super.onPause();
-    }
-
-    @Override
-    protected void onDestroy() {
+        resumed = false;
         main.removeCallbacks(refresh);
-        if (session != null && !(choosingFile && isChangingConfigurations())) session.close();
-        super.onDestroy();
+        super.onPause();
     }
 }

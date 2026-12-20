@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="monitor_channel">实时检测</string>
+    <string name="monitor_title">正在持续检测</string>
+    <string name="monitor_body">仅检查本应用的运行环境。点按查看本轮记录。</string>
+    <string name="notification_off">未开启通知。检测仍在运行，请回到本页停止。</string>
+    <string name="service_failed">系统未能启动检测服务，请在本页重试。</string>
+    <string name="service_starting">正在启动检测</string>
+</resources>

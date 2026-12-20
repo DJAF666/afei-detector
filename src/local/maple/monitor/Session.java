@@ -1,33 +1,47 @@
 package local.maple.monitor;
 
-import android.content.Context;
-import android.os.SystemClock;
-import android.view.InputDevice;
-import android.view.MotionEvent;
-
 import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
-/** 仅在本页面前台运行。锁只保护结果提交；文件读取绝不持有界面线程需要的锁。 */
+/** 一轮检测跨越页面生命周期。锁只保护状态和结果提交，文件读取不持锁。 */
 final class Session {
-    enum Mode { IDLE, ACTIVE, STOPPED, FAILED }
+    enum Mode { IDLE, STARTING, ACTIVE, STOPPED, FAILED }
+
+    interface Collector {
+        Map<Integer, Engine.Reading> collect(long now) throws InterruptedException;
+        /** 与 collect 并行；没有独立的图形来源时返回 null。 */
+        default GpuWindows.Frame collectGraphics() throws InterruptedException { return null; }
+        default PidWindow.Frame collectPids(long now, PidWindow window) { return null; }
+        default void selectPid(PidWindow window) { }
+        default void close() { }
+        long nextDelay(long now);
+        InputWindow input();
+    }
+
     private static final long DEFAULT_GAP_MS = 30_000;
-    private final Context app;
+    private final LongSupplier clock;
+    private final String subject;
     final RuleBook book;
-    private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
-    private ScheduledFuture<?> pending;
+    private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(2);
+    private ScheduledFuture<?> pending, graphics;
     private long started, elapsed, epoch;
     private final Engine engine;
-    private Sampler sampler;
+    private Collector sampler;
+    private PidWindow pids;
+    private Runnable onFailure;
     private Engine.Snapshot snapshot;
-    private Mode mode = Mode.IDLE;
+    private Mode mode = Mode.IDLE, beforeStart;
 
-    Session(Context context, RuleBook book) {
-        this.app = context.getApplicationContext();
+    Session(RuleBook book, String subject, LongSupplier clock) {
+        this.subject = subject;
+        this.clock = clock;
         this.book = book;
         worker.setRemoveOnCancelPolicy(true);
+        worker.setKeepAliveTime(2, TimeUnit.SECONDS);
+        worker.allowCoreThreadTimeOut(true);
         engine = new Engine(book);
         snapshot = engine.snapshot(0);
     }
@@ -35,85 +49,145 @@ final class Session {
     synchronized Mode mode() { return mode; }
     synchronized Engine.Snapshot snapshot() { return snapshot; }
     synchronized long age() {
-        return mode == Mode.ACTIVE ? SystemClock.elapsedRealtime() - started : elapsed;
+        return mode == Mode.ACTIVE ? clock.getAsLong() - started : elapsed;
     }
 
-    synchronized void start() {
-        if (mode == Mode.ACTIVE) return;
+    synchronized long epoch() { return epoch; }
+    synchronized int targetPid() { return pids == null ? PidWindow.AUTO : pids.target; }
+
+    synchronized boolean selectPid(long token, int pid) {
+        if (token != epoch || mode != Mode.ACTIVE) return false;
+        if (pid < PidWindow.AUTO || pid > ProcessStatusReport.MAX_PID) return false;
+        if (pids.target != pid) {
+            pids = new PidWindow(pid);
+            sampler.selectPid(pids);
+            engine.selectPid(subject, pid);
+            snapshot = engine.snapshot(age());
+        }
+        return true;
+    }
+    synchronized InputWindow input() { return mode == Mode.ACTIVE ? sampler.input() : null; }
+
+    // 等前台服务真正启动后才替换上一轮，系统拒绝时保留可导出的快照。
+    synchronized long prepareStart() {
+        if (mode == Mode.STARTING || mode == Mode.ACTIVE) return 0;
+        beforeStart = mode;
+        mode = Mode.STARTING;
+        return ++epoch;
+    }
+
+    synchronized boolean starting(long token) {
+        return mode == Mode.STARTING && token == epoch;
+    }
+
+    synchronized void start(long token, Collector collector, Runnable failure) {
+        if (!starting(token)) return;
         engine.reset();
         elapsed = 0;
-        started = SystemClock.elapsedRealtime();
+        started = clock.getAsLong();
         mode = Mode.ACTIVE;
         snapshot = engine.snapshot(elapsed);
-        sampler = new Sampler(app, book);
-        schedule(++epoch, sampler, 0);
+        sampler = collector;
+        pids = new PidWindow(PidWindow.AUTO);
+        collector.selectPid(pids);
+        onFailure = failure;
+        schedule(token, collector, 0);
+        scheduleGraphics(token, collector, 0);
     }
 
-    private void schedule(long token, Sampler collector, long delay) {
+    // 每次原生读取本身就占一整个时间窗；不能挤占常规采样的周期或按旧时间补采。
+    private void scheduleGraphics(long token, Collector collector, long delay) {
+        graphics = worker.schedule(() -> {
+            try {
+                GpuWindows.Frame frame = collector.collectGraphics();
+                if (frame == null) return;
+                synchronized (this) {
+                    if (token != epoch || mode != Mode.ACTIVE) return;
+                    long now = age();
+                    engine.acceptGraphics(subject, now, frame);
+                    snapshot = engine.snapshot(now);
+                    scheduleGraphics(token, collector, frame.delayMs);
+                }
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                fail(token);
+            } catch (RuntimeException failure) {
+                fail(token);
+            }
+        }, delay, TimeUnit.MILLISECONDS);
+    }
+
+    private void schedule(long token, Collector collector, long delay) {
         pending = worker.schedule(() -> sample(token, collector), delay, TimeUnit.MILLISECONDS);
     }
 
-    private void sample(long token, Sampler collector) {
+    private void sample(long token, Collector collector) {
         try {
             long begin = age();
-            String subject = currentSubject();
             Map<Integer, Engine.Reading> frame = collector.collect(begin);
-            if (!subject.equals(currentSubject())) throw new IllegalStateException("Subject changed during collection");
+            PidWindow watch;
             synchronized (this) {
-                if (token != epoch) return;
+                if (token != epoch || mode != Mode.ACTIVE) return;
+                watch = pids;
+            }
+            long sampledAt = age();
+            PidWindow.Frame process = watch.due(sampledAt) ? collector.collectPids(sampledAt, watch) : null;
+            synchronized (this) {
+                if (token != epoch || mode != Mode.ACTIVE) return;
                 long now = age();
                 engine.accept(subject, begin, frame, DEFAULT_GAP_MS);
+                // 目标切换、停止或重启期间返回的读数不能混入新窗口。
+                if (process != null && watch == pids) {
+                    if (now - sampledAt > PidWindow.MAX_GAP_MS) process = watch.unavailable(sampledAt, "PID_GAP");
+                    engine.acceptPids(subject, sampledAt, process);
+                }
                 snapshot = engine.snapshot(now);
                 schedule(token, collector, collector.nextDelay(now));
             }
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
+            fail(token);
         } catch (RuntimeException failure) {
-            // 调度器吞掉未处理的任务异常会让页面一直显示上一次的正常结果。
-            android.util.Log.e("MapleMonitor", "Sampler stopped: " + failure.getClass().getSimpleName());
-            synchronized (this) {
-                if (token == epoch) finish(Mode.FAILED);
-            }
+            fail(token);
         }
     }
 
-    synchronized void finish(Mode target) {
-        if (mode == Mode.ACTIVE) {
-            ++epoch;
-            elapsed = age();
-            pending.cancel(true);
-            pending = null;
-            sampler = null;
-        } else if (target != Mode.IDLE) {
-            return;
+    private void fail(long token) {
+        Runnable callback;
+        synchronized (this) {
+            if (token != epoch || mode != Mode.ACTIVE) return;
+            callback = onFailure;
+            finish(Mode.FAILED);
         }
-        if (target == Mode.IDLE) {
-            engine.reset();
-            elapsed = 0;
-        }
+        callback.run();
+    }
+
+    synchronized void stop(long token) {
+        if (token != epoch) return;
+        if (mode == Mode.STARTING) mode = beforeStart;
+        else if (mode == Mode.ACTIVE) finish(Mode.STOPPED);
+    }
+
+    synchronized void clear() {
+        if (mode == Mode.ACTIVE || mode == Mode.STARTING) return;
+        engine.reset();
+        elapsed = 0;
+        snapshot = engine.snapshot(0);
+        mode = Mode.IDLE;
+    }
+
+    private void finish(Mode target) {
+        elapsed = age();
         mode = target;
+        pending.cancel(true);
+        graphics.cancel(true);
+        pending = null;
+        graphics = null;
+        onFailure = null;
+        sampler.close();
+        sampler = null;
+        pids = null;
+        engine.releasePidIndex(subject);
         snapshot = engine.snapshot(elapsed);
-    }
-
-    synchronized void touch(MotionEvent event) {
-        if (mode != Mode.ACTIVE || event.getPointerCount() < 1) return;
-        int action = event.getActionMasked();
-        if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE
-                && action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_POINTER_DOWN
-                && action != MotionEvent.ACTION_POINTER_UP) return;
-        boolean touchscreen = event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN);
-        if (!touchscreen && event.getSource() != InputDevice.SOURCE_UNKNOWN) return;
-        int flags = MotionEvent.FLAG_WINDOW_IS_OBSCURED | MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED;
-        sampler.input.observe(SystemClock.uptimeMillis(), event.getEventTime(), touchscreen, (event.getFlags() & flags) != 0);
-    }
-
-    private static String currentSubject() {
-        return Engine.identity(android.os.Process.myPid(), android.os.Process.myUid(),
-                android.os.Process.getStartElapsedRealtime());
-    }
-
-    synchronized void close() {
-        finish(Mode.STOPPED);
-        worker.shutdownNow();
     }
 }

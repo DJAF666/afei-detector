@@ -8,21 +8,21 @@ import android.widget.TextView;
 
 final class MonitorPanel {
     private final Context context;
-    private final TextView title, subtitle, duration, count, triggers;
-    private final SampleStrip strip;
-    private final Button action, saveReport;
+    private final TextView phase, title, subtitle, duration, count, triggers, guidance;
+    private final Button action, stop, reset, saveReport;
 
     MonitorPanel(View view) {
         context = view.getContext();
+        phase = view.findViewById(R.id.phase);
         title = view.findViewById(R.id.status);
         subtitle = view.findViewById(R.id.context);
-        strip = view.findViewById(R.id.strip);
-        TextView caption = view.findViewById(R.id.strip_title);
-        caption.setText(context.getString(R.string.strip_title, Engine.SECONDS));
+        guidance = view.findViewById(R.id.guidance);
         duration = view.findViewById(R.id.duration);
         count = view.findViewById(R.id.count);
         triggers = view.findViewById(R.id.triggers);
         action = view.findViewById(R.id.action);
+        stop = view.findViewById(R.id.stop_action);
+        reset = view.findViewById(R.id.reset);
         saveReport = view.findViewById(R.id.save_report);
         LinearLayout metrics = view.findViewById(R.id.metrics);
         metrics.addOnLayoutChangeListener((v, left, top, right, bottom, l, t, r, b) -> {
@@ -31,81 +31,110 @@ final class MonitorPanel {
     }
 
     private void arrangeMetrics(LinearLayout metrics, int width) {
-        // 空间不足时改用纵排，不缩小系统字体，也不裁掉累计小时数。
+        // 窄屏和大字号下让数据换行排列，保留完整小时数和系统字号。
         boolean stack = width < duration.getPaint().measureText("00:00:00") * 2.3f;
         int orientation = stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL;
-        if (metrics.getOrientation() == orientation) return;
-        metrics.setOrientation(orientation);
         int gap = context.getResources().getDimensionPixelSize(R.dimen.gutter);
+        metrics.setOrientation(orientation);
         for (int i = 0; i < metrics.getChildCount(); i++) {
             View group = metrics.getChildAt(i);
             LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) group.getLayoutParams();
             p.width = stack ? LinearLayout.LayoutParams.MATCH_PARENT : 0;
-            p.weight = stack ? 0 : i == 0 ? 1.6f : 1f;
+            p.weight = stack ? 0 : i == 0 && width < duration.getPaint().measureText("00:00:00") * 3 ? 1.6f : 1f;
             p.topMargin = stack && i > 0 ? gap : 0;
             group.setLayoutParams(p);
         }
     }
 
     void render(MonitorState state, int checks) {
-        int status = status(state);
-        setText(title, context.getString(status));
-        int color = color(status);
+        boolean active = state.mode == Session.Mode.ACTIVE;
+        boolean starting = state.mode == Session.Mode.STARTING;
+        boolean stopped = state.mode == Session.Mode.STOPPED;
+        setText(phase, context.getString(phase(state.mode)));
+        phase.setTextColor(context.getColor(state.mode == Session.Mode.FAILED ? R.color.alert
+                : active ? R.color.action : R.color.secondary));
+        setText(title, context.getString(status(state.verdict)));
+        int color = context.getColor(color(state.verdict));
         if (title.getCurrentTextColor() != color) title.setTextColor(color);
         setText(subtitle, explain(state, checks));
-        strip.update(state.snapshot, state.now);
+        setText(guidance, context.getString(guide(state.mode)));
         setText(duration, MonitorState.clock(state.now));
-        boolean measured = state.snapshot.lastValid >= 0 || !state.snapshot.findings.isEmpty();
+        boolean measured = state.snapshot.lastValid >= 0 || !state.groups.isEmpty();
         String blank = context.getString(R.string.unknown);
-        setText(count, measured ? Integer.toString(state.snapshot.findings.size()) : blank);
+        setText(count, measured ? Integer.toString(state.groups.size()) : blank);
         setText(triggers, measured ? Long.toString(state.snapshot.triggers) : blank);
-        setText(action, context.getString(actionLabel(state.mode)));
-        saveReport.setVisibility(state.mode == Session.Mode.STOPPED ? View.VISIBLE : View.GONE);
+        count.setTextColor(state.groups.isEmpty() ? context.getColor(R.color.ink) : color);
+        action.setEnabled(!active && !starting);
+        stop.setEnabled(active);
+        reset.setEnabled(!starting && state.mode != Session.Mode.IDLE);
+        reset.setTextColor(context.getColor(reset.isEnabled() ? R.color.action : R.color.secondary));
+        saveReport.setVisibility(stopped ? View.VISIBLE : View.GONE);
     }
 
-    private static int actionLabel(Session.Mode mode) {
+    private static int phase(Session.Mode mode) {
         switch (mode) {
-            case ACTIVE: return R.string.stop;
-            case IDLE: return R.string.start;
-            default: return R.string.restart;
-        }
-    }
-
-    private static int status(MonitorState state) {
-        switch (state.mode) {
-            case IDLE: return R.string.idle;
+            case ACTIVE: return R.string.running;
+            case STARTING: return R.string.service_starting;
             case FAILED: return R.string.failed;
             case STOPPED: return R.string.stopped;
-            default: break;
+            default: return R.string.ready;
         }
-        if (!state.fresh) {
-            if (state.snapshot.lastValid >= 0) return R.string.stale;
-            return state.warmingUp() ? R.string.collecting : R.string.no_data;
-        }
-        if (!state.snapshot.findings.isEmpty()) {
-            return state.snapshot.findings.get(0).grade == RuleBook.ALERT ? R.string.recorded : R.string.attention;
-        }
-        if (state.observed) return R.string.observed;
-        return state.warmingUp() ? R.string.collecting : R.string.no_trigger;
     }
 
-    private int color(int status) {
-        if (status == R.string.failed || status == R.string.recorded) return context.getColor(R.color.alert);
-        if (status == R.string.attention || status == R.string.observed || status == R.string.stale
-                || status == R.string.no_data) return context.getColor(R.color.watch);
-        if (status == R.string.collecting) return context.getColor(R.color.action);
-        return context.getColor(R.color.ink);
+    private static int guide(Session.Mode mode) {
+        switch (mode) {
+            case STARTING: return R.string.guide_starting;
+            case ACTIVE: return R.string.guide_active;
+            case STOPPED: return R.string.guide_stopped;
+            case FAILED: return R.string.failed_detail;
+            default: return R.string.guide_idle;
+        }
+    }
+
+    private static int status(MonitorState.Verdict verdict) {
+        switch (verdict) {
+            case IDLE: return R.string.idle;
+            case STARTING: case COLLECTING: return R.string.collecting;
+            case FAILED: return R.string.failed;
+            case INSUFFICIENT: return R.string.no_data;
+            case STALE: return R.string.stale;
+            case PENDING: return R.string.observed;
+            case WATCH: return R.string.grade_watch;
+            case ALERT: return R.string.grade_alert;
+            case CLEAR: return R.string.no_trigger;
+            default: throw new AssertionError(verdict);
+        }
+    }
+
+    private static int color(MonitorState.Verdict verdict) {
+        switch (verdict) {
+            case FAILED: case ALERT: return R.color.alert;
+            case WATCH: case PENDING: case STALE: case INSUFFICIENT: return R.color.watch;
+            case COLLECTING: case STARTING: return R.color.action;
+            default: return R.color.ink;
+        }
     }
 
     private String explain(MonitorState state, int checks) {
         if (state.mode == Session.Mode.IDLE) return context.getString(R.string.local_only);
-        if (state.mode == Session.Mode.FAILED) return context.getString(R.string.failed_detail);
+        if (state.mode == Session.Mode.STARTING) return context.getString(R.string.waiting_data);
+        String info;
         if (!state.fresh) {
             boolean waiting = state.warmingUp() && state.snapshot.lastValid < 0;
-            return context.getString(waiting ? R.string.waiting_data : R.string.cannot_judge);
+            info = context.getString(waiting ? R.string.waiting_data : R.string.cannot_judge);
+        } else {
+            int format = state.mode == Session.Mode.ACTIVE ? R.string.coverage : R.string.final_coverage;
+            info = context.getString(format, state.valid, checks);
         }
-        int format = state.mode == Session.Mode.STOPPED ? R.string.final_coverage : R.string.coverage;
-        return context.getString(format, state.valid, checks);
+        return context.getString(R.string.graphics_summary, info,
+                graphicsResult(state, GpuWindows.SF), graphicsResult(state, GpuWindows.GPU));
+    }
+
+    private String graphicsResult(MonitorState state, int number) {
+        Engine.Sample sample = state.snapshot.samples.get(number);
+        String latest = context.getString(EvidencePanel.graphicsStatus(sample, state.now));
+        long triggers = state.graphicsTriggers(number);
+        return triggers == 0 ? latest : context.getString(R.string.graphics_total, triggers, latest);
     }
 
     static void setText(TextView view, String text) {

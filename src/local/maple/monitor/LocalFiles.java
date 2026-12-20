@@ -30,6 +30,7 @@ final class LocalFiles {
     private boolean statusLoaded, mapsLoaded, deepLoaded, threadsLoaded, fdsLoaded;
     private boolean partialThreads, partialFds, partialSockets;
     private int tcp, unix;
+    private String securityContext;
 
     private static BufferedReader reader(File path) throws IOException {
         return new BufferedReader(new InputStreamReader(new FileInputStream(path), StandardCharsets.UTF_8));
@@ -67,10 +68,32 @@ final class LocalFiles {
         return ProcessView.signalMasks(status.get("SigBlk"), status.get("SigIgn"), status.get("SigCgt"));
     }
 
+    private String securityContext() throws IOException {
+        if (securityContext == null) securityContext = first(new File(SELF + "attr/current"));
+        return securityContext;
+    }
+
+    Engine.Origin origin() {
+        String context = null, caps = null;
+        try {
+            String raw = securityContext();
+            if (!raw.isEmpty()) context = raw;
+        } catch (IOException | SecurityException unavailable) {
+            // SELinux 标签不可读不妨碍展示同帧的能力位。
+        }
+        try {
+            String raw = status("CapEff");
+            if (raw.matches("[0-9a-fA-F]{1,16}")) caps = raw;
+        } catch (IOException | SecurityException unavailable) {
+            // 读不到时保留缺失状态，不推断为零权限。
+        }
+        return new Engine.Origin(Process.myPid(), Process.myUid(), context, caps);
+    }
+
     Engine.Reading domain() throws IOException {
         String[] uids = status("Uid").split("\\s+");
         String[] gids = status("Gid").split("\\s+");
-        String[] context = first(new File(SELF + "attr/current")).split(":");
+        String[] context = securityContext().split(":");
         if (uids.length < 4 || gids.length < 4 || context.length < 3) return Engine.Reading.missing("NO_STATUS");
         int uid = Process.myUid();
         boolean mismatch = uid % 100000 < 10000 || !context[2].matches("untrusted_app(?:_[0-9]+)?");

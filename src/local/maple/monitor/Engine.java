@@ -7,7 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 每轮前台会话按主体隔离读数。时间使用前台累计毫秒，不使用可回拨的墙钟。 */
+/** 每轮检测按主体隔离读数。时间使用本轮经过的毫秒，不使用可回拨的墙钟。 */
 final class Engine {
     static final int UNKNOWN = 0, VALID = 1, EVENT = 2;
     static final int SECONDS = 30;
@@ -16,15 +16,34 @@ final class Engine {
 
     enum State { WAITING, UNAVAILABLE, CLEAR, OBSERVED }
 
+    /** 只描述采集应用自身，不能当作被观察的外部进程身份。 */
+    static final class Origin {
+        final int pid, uid;
+        final String context, capEff;
+
+        Origin(int pid, int uid, String context, String capEff) {
+            this.pid = pid;
+            this.uid = uid;
+            this.context = context;
+            this.capEff = capEff;
+        }
+    }
+
     static final class Reading {
         final State state;
         final String detail;
+        final Origin origin;
         private final String discriminator;
         private Reading(State state, String detail, String discriminator) {
+            this(state, detail, discriminator, null);
+        }
+        private Reading(State state, String detail, String discriminator, Origin origin) {
             this.state = state;
             this.detail = detail;
             this.discriminator = discriminator;
+            this.origin = origin;
         }
+        Reading withOrigin(Origin origin) { return new Reading(state, detail, discriminator, origin); }
         static Reading of(boolean hit, String detail) { return of(hit, detail, ""); }
         // 仅稳定的对象标识可作区分值；读数中的数量、耗时等浮动信息不能用作键。
         static Reading of(boolean hit, String detail, String discriminator) {
@@ -45,38 +64,73 @@ final class Engine {
     private static final class Track {
         final Map<Integer, Sample> latest = new LinkedHashMap<>();
         final Map<Integer, Long> reported = new HashMap<>();
+        PidCoverage latestAuto;
+        PidCoverage.View pidReview;
     }
 
     static final class Sample {
         final RuleBook.Rule rule;
         final Reading value;
-        final int count;
-        final long time, gap;
-        Sample(RuleBook.Rule rule, Reading value, int count, long time, long gap) {
+        final int count, slot;
+        final PidWindow.Hit process;
+        final long time, gap, streakStart;
+        Sample(RuleBook.Rule rule, Reading value, Sample prior, long time, long gap) {
             this.rule = rule;
             this.value = value;
-            this.count = count;
             this.time = time;
             this.gap = gap;
+            slot = 0;
+            process = null;
+            boolean hit = value.state == State.OBSERVED && !rule.mode.equals("inventory");
+            boolean continuous = hit && prior != null && prior.count > 0 && prior.fresh(time)
+                    && prior.value.discriminator.equals(value.discriminator);
+            count = !hit ? 0 : continuous ? Math.min(1_000_000, prior.count + 1) : 1;
+            streakStart = continuous ? prior.streakStart : time;
         }
+        Sample(RuleBook.Rule rule, GpuWindows.Hit hit, long now, long gap) {
+            this.rule = rule;
+            this.gap = gap;
+            time = now;
+            count = rule.rounds;
+            streakStart = Math.max(0, now - hit.spanMs);
+            slot = hit.slot;
+            process = null;
+            value = Reading.of(true, hit.detail, Integer.toString(slot));
+        }
+        Sample(RuleBook.Rule rule, PidWindow.Hit hit, Origin origin) {
+            this.rule = rule;
+            process = hit;
+            time = hit.last;
+            count = hit.count;
+            gap = PidWindow.MAX_GAP_MS;
+            streakStart = hit.first;
+            slot = 0;
+            value = Reading.of(true, "PID=" + hit.pid + ", pidfd/kill=" + hit.open + "/" + hit.exists,
+                    hit.pid + ":" + hit.uid).withOrigin(origin);
+        }
+        long confirmationMs() { return time - streakStart; }
         boolean fresh(long now) { return now >= time && now - time <= gap; }
     }
 
     static final class Finding {
-        final String key;
+        final String key, point;
         final Sample sample;
+        final Finding earlierPid;
         final long first, last, times;
         final int grade;
         final List<Integer> partners;
         final List<Sample> corroboration;
         Finding(String key, Finding prior, Sample next, List<Sample> peers) {
             this.key = key;
+            this.point = Engine.key(next);
             this.first = prior == null ? next.time : prior.first;
             this.last = prior == null ? next.time : Math.max(prior.last, next.time);
             this.grade = prior == null ? next.rule.grade : Math.max(prior.grade, next.rule.grade);
             this.times = prior == null ? 1 : prior.times + (next.time > prior.last && prior.times < Long.MAX_VALUE ? 1 : 0);
             boolean keepStronger = prior != null && prior.grade > next.rule.grade;
             this.sample = keepStronger ? prior.sample : next;
+            // 同一号码中断后再确认要累计次数，同时保留上一次事件的原始证据。
+            this.earlierPid = next.process == null ? null : prior;
             this.corroboration = keepStronger ? prior.corroboration : peers;
             List<Integer> ids = new ArrayList<>(corroboration.size());
             for (Sample peer : corroboration) ids.add(peer.rule.number);
@@ -90,8 +144,10 @@ final class Engine {
         final int valid;
         final Map<Integer, Sample> samples;
         final List<Finding> findings;
+        final PidCoverage.View pid;
         Snapshot(Engine engine, long now) {
             time = now;
+            pid = engine.pidView;
             lastValid = engine.lastValid;
             samples = engine.latestByRule();
             List<Finding> ordered = new ArrayList<>(engine.log.values());
@@ -118,6 +174,7 @@ final class Engine {
     private final long[] stamps = new long[SECONDS];
     private final int[] history = new int[SECONDS];
     private long lastValid = -1;
+    private PidCoverage.View pidView = PidCoverage.waiting(PidWindow.AUTO, null);
 
     Engine(RuleBook book) {
         this.book = book;
@@ -134,6 +191,7 @@ final class Engine {
 
     void interrupt() {
         tracks.clear();
+        pidView = PidCoverage.waiting(PidWindow.AUTO, null);
         lastValid = -1;
     }
 
@@ -153,6 +211,65 @@ final class Engine {
         accept("self", now, frame, sourceSlack);
     }
 
+    /** 一个窗口可同时包含多个槽的结果。覆盖统计每项只占一格，记录则必须逐槽提交。 */
+    void acceptGraphics(String subject, long now, GpuWindows.Frame frame) {
+        if (now < 0 || subject == null || subject.isEmpty()) throw new IllegalArgumentException("Invalid observation");
+        Track track = tracks.computeIfAbsent(subject, ignored -> new Track());
+        Sample previous = track.latest.get(GpuWindows.SF);
+        if (previous != null && now <= previous.time) return;
+        long gap = frame.delayMs + 1500;
+        RuleBook.Rule sf = book.rules.get(GpuWindows.SF), gpu = book.rules.get(GpuWindows.GPU);
+        track.latest.put(sf.number, new Sample(sf, frame.sf, null, now, gap));
+        track.latest.put(gpu.number, new Sample(gpu, frame.gpu, null, now, gap));
+        int mark = VALID;
+        for (GpuWindows.Hit hit : frame.hits) {
+            Sample sample = new Sample(book.rules.get(hit.number), hit, now, gap);
+            track.latest.put(hit.number, sample);
+            if (record(subject, sample, Collections.emptyList())) mark = EVENT;
+        }
+        if (frame.hits.isEmpty() && !frame.sf.valid() && !frame.gpu.valid()) return;
+        lastValid = Math.max(lastValid, now);
+        remember(now, mark);
+    }
+
+    void selectPid(String subject, int target) {
+        Track track = tracks.computeIfAbsent(subject, ignored -> new Track());
+        track.latest.remove(ProcessStatusReport.PIDFD);
+        if (target == PidWindow.AUTO) track.latestAuto = null;
+        track.pidReview = PidCoverage.waiting(target, track.latestAuto);
+        pidView = track.pidReview;
+    }
+
+    void releasePidIndex(String subject) {
+        Track track = tracks.get(subject);
+        if (track != null) track.latestAuto = null;
+    }
+
+    /** 每个 PID 单独确认，同一段持续矛盾只记一次；采样来源展示进度最高的目标。 */
+    void acceptPids(String subject, long now, PidWindow.Frame frame) {
+        RuleBook.Rule rule = book.rules.get(ProcessStatusReport.PIDFD);
+        if (!rule.enabled()) return;
+        Track track = tracks.computeIfAbsent(subject, ignored -> new Track());
+        Sample previous = track.latest.get(rule.number);
+        if (previous != null && now <= previous.time) return;
+        // 只有会话已接纳的自动帧才更新索引。失败帧同样覆盖先前成功帧。
+        if (frame.coverage.target == PidWindow.AUTO) track.latestAuto = frame.coverage;
+        track.pidReview = frame.coverage.view(track.latestAuto, track.pidReview);
+        pidView = track.pidReview;
+        int mark = VALID;
+        Sample latest = null;
+        for (PidWindow.Hit hit : frame.hits) {
+            Sample sample = new Sample(rule, hit, frame.origin);
+            if (latest == null || sample.count > latest.count) latest = sample;
+            if (hit.newlyConfirmed && record(subject, sample, Collections.emptyList())) mark = EVENT;
+        }
+        if (latest == null) latest = new Sample(rule, frame.status, null, now, PidWindow.MAX_GAP_MS);
+        track.latest.put(rule.number, latest);
+        if (!latest.value.valid()) return;
+        lastValid = Math.max(lastValid, now);
+        remember(now, mark);
+    }
+
     /** frame 仅含该主体本轮到期项目。未到期不清零，不可用和未命中均中断连续计数。 */
     void accept(String subject, long now, Map<Integer, Reading> frame, long sourceSlack) {
         if (now < 0 || subject == null || subject.isEmpty()) throw new IllegalArgumentException("Invalid observation");
@@ -160,23 +277,20 @@ final class Engine {
         boolean accepted = false;
         for (Map.Entry<Integer, Reading> entry : frame.entrySet()) {
             RuleBook.Rule rule = book.rules.get(entry.getKey());
-            if (rule == null || !rule.enabled()) throw new IllegalArgumentException("Unbound rule " + entry.getKey());
+            if (rule == null || !rule.enabled() || rule.multiTarget()) {
+                throw new IllegalArgumentException("Not a scalar rule " + entry.getKey());
+            }
             Sample old = track.latest.get(rule.number);
             if (old != null && now <= old.time) continue;
             Reading value = entry.getValue();
-            int count = 0;
-            if (value.state == State.OBSERVED && !rule.mode.equals("inventory")) {
-                boolean same = old != null && old.fresh(now) && old.value.discriminator.equals(value.discriminator);
-                count = same ? Math.min(1_000_000, old.count + 1) : 1;
-            }
-            track.latest.put(rule.number, new Sample(rule, value, count, now, rule.gap(sourceSlack)));
+            track.latest.put(rule.number, new Sample(rule, value, old, now, rule.gap(sourceSlack)));
             if (value.valid() && !rule.mode.equals("inventory")) accepted = true;
         }
         if (!accepted) return;
         lastValid = Math.max(lastValid, now);
         int mark = VALID;
         for (Sample s : track.latest.values()) {
-            if (s.count < s.rule.rounds || !s.fresh(now)) continue;
+            if (s.rule.multiTarget() || s.count < s.rule.rounds || !s.fresh(now)) continue;
             Long seen = track.reported.get(s.rule.number);
             if (seen != null && seen == s.time) continue;
             List<Sample> peers = partnersFor(track, s, now);
@@ -193,7 +307,8 @@ final class Engine {
         String allowed = book.partners.get(sample.rule.family);
         List<Sample> matches = new ArrayList<>();
         for (Sample other : track.latest.values()) {
-            if (other != sample && other.count >= 2 && other.fresh(now) && allowed.contains(other.rule.family)) {
+            if (other != sample && !other.rule.multiTarget() && other.count >= 2 && other.fresh(now)
+                    && allowed.contains(other.rule.family)) {
                 matches.add(other);
             }
         }

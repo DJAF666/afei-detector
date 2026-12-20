@@ -1,40 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-    <LinearLayout style="@style/Panel">
-        <TextView android:id="@+id/status" style="@style/Heading" android:accessibilityHeading="true"
-            android:accessibilityLiveRegion="polite" android:textSize="@dimen/display_size" />
-        <TextView android:id="@+id/context" style="@style/Body" android:layout_marginTop="4dp"
-            android:textColor="@color/secondary" />
-        <TextView android:id="@+id/strip_title" style="@style/Caption" android:layout_marginTop="24dp" />
-        <local.maple.monitor.SampleStrip android:id="@+id/strip" android:importantForAccessibility="yes"
-            android:layout_width="match_parent" android:layout_height="40dp" android:layout_marginVertical="8dp" />
-        <TextView android:id="@+id/strip_legend" style="@style/Caption" android:text="@string/strip_legend" />
-        <LinearLayout android:id="@+id/metrics" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="20dp">
-            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-                android:layout_weight="1.6" android:orientation="vertical">
-                <TextView style="@style/Caption" android:labelFor="@+id/duration" android:text="@string/duration" />
-                <TextView style="@style/Readout" android:id="@id/duration" />
-            </LinearLayout>
-            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-                android:layout_weight="1" android:orientation="vertical">
-                <TextView style="@style/Caption" android:labelFor="@+id/count" android:text="@string/findings" />
-                <TextView style="@style/Readout" android:id="@id/count" />
-            </LinearLayout>
-            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-                android:layout_weight="1" android:orientation="vertical">
-                <TextView style="@style/Caption" android:labelFor="@+id/triggers" android:text="@string/triggers" />
-                <TextView style="@style/Readout" android:id="@id/triggers" />
-            </LinearLayout>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/Panel"
+    android:paddingTop="4dp" android:paddingBottom="@dimen/gutter">
+    <LinearLayout android:id="@+id/phase_row" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+        <TextView android:id="@+id/phase" style="@style/Caption" android:textStyle="bold"
+            android:layout_width="0dp" android:layout_weight="1" android:textColor="@color/action" />
+        <Button android:id="@+id/reset" style="@style/LinkButton" android:text="@string/reset"
+            android:enabled="false" />
+    </LinearLayout>
+    <TextView android:id="@+id/status" style="@style/Heading" android:gravity="center"
+        android:accessibilityHeading="true" android:accessibilityLiveRegion="polite"
+        android:textSize="@dimen/display_size" />
+    <TextView android:id="@+id/context" style="@style/Caption" android:gravity="center" android:layout_marginTop="4dp" />
+    <LinearLayout android:id="@+id/metrics" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:layout_marginTop="@dimen/panel_inset">
+        <LinearLayout style="@style/Metric">
+            <TextView android:id="@+id/duration" style="@style/Readout" />
+            <TextView style="@style/MetricLabel" android:labelFor="@id/duration" android:text="@string/duration" />
+        </LinearLayout>
+        <LinearLayout style="@style/Metric">
+            <TextView android:id="@+id/count" style="@style/Readout" />
+            <TextView style="@style/MetricLabel" android:labelFor="@id/count" android:text="@string/findings" />
+        </LinearLayout>
+        <LinearLayout style="@style/Metric">
+            <TextView android:id="@+id/triggers" style="@style/Readout" />
+            <TextView style="@style/MetricLabel" android:labelFor="@id/triggers" android:text="@string/triggers" />
         </LinearLayout>
     </LinearLayout>
-    <Button android:id="@+id/action" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="16dp" android:minHeight="@dimen/button_height"
-        android:background="@drawable/primary" android:backgroundTint="@null" android:stateListAnimator="@null"
-        android:textColor="@color/on_action" android:textSize="@dimen/body_size" android:padding="12dp"
-        android:textStyle="bold" android:textAllCaps="false" />
-    <Button android:id="@+id/save_report" style="@style/LinkButton"
-        android:layout_width="match_parent" android:layout_marginTop="4dp"
-        android:text="@string/save_report" android:visibility="gone" />
+    <TextView android:id="@+id/guidance" style="@style/Caption" android:layout_marginTop="@dimen/gutter"
+        android:lineSpacingExtra="2dp" android:gravity="center" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:layout_marginTop="@dimen/gutter" android:baselineAligned="false">
+        <Button android:id="@+id/action" style="@style/ControlButton" android:text="@string/start"
+            android:layout_marginEnd="6dp" />
+        <Button android:id="@+id/stop_action" style="@style/ControlButton" android:text="@string/stop"
+            android:layout_marginStart="6dp" android:enabled="false" />
+    </LinearLayout>
+    <Button android:id="@+id/save_report" style="@style/LinkButton" android:layout_width="match_parent"
+        android:layout_marginTop="4dp" android:text="@string/save_report" android:visibility="gone" />
 </LinearLayout>

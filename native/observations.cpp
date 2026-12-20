@@ -1,10 +1,15 @@
+#include <dlfcn.h>
+#include <errno.h>
 #include <jni.h>
 #include <link.h>
+#include <signal.h>
+#include <unistd.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
 #include <sys/time.h>
+#include "pid_scan.h"
 
 namespace {
 constexpr int kBatch = 128;
@@ -38,6 +43,18 @@ int collect(dl_phdr_info* info, size_t, void* user) {
     return 0;
 }
 }  // namespace
+
+// 只使用 Android 12 起公开的 libc 包装；缺符号或内核不支持时不尝试其他调用路径。
+extern "C" JNIEXPORT jintArray JNICALL
+Java_local_maple_monitor_NativeRead_pidStatus(JNIEnv* env, jclass, jint pid) {
+    if (pid <= 0) return nullptr;
+    const pid_scan::Probe value = pid_scan::probe(pid);
+    if (!value.supported || !value.closed) return nullptr;
+    const jint values[] = {value.opened, value.exists};
+    jintArray result = env->NewIntArray(2);
+    if (result != nullptr) env->SetIntArrayRegion(result, 0, 2, values);
+    return result;
+}
 
 // 只返回当前进程的聚合信号，不导出指针、模块路径或其他应用的数据。
 extern "C" JNIEXPORT jint JNICALL

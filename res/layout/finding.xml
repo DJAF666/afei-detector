@@ -1,8 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" style="@style/Panel"
-    android:layout_marginTop="12dp">
+    android:layout_marginTop="8dp" android:layout_marginStart="12dp" android:padding="@dimen/gutter"
+    android:focusable="true" android:clickable="true" android:foreground="?android:attr/selectableItemBackground">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/finding_grade" style="@style/Body" android:textStyle="bold"
+            android:layout_width="0dp" android:layout_weight="1" />
+        <TextView android:id="@+id/finding_time" style="@style/Caption" android:layout_width="wrap_content"
+            android:fontFamily="monospace" android:textDirection="ltr" />
+        <Button android:id="@+id/inspect" style="@style/LinkButton" android:text="@string/inspect" />
+    </LinearLayout>
     <TextView android:id="@+id/finding_title" style="@style/Body" android:textStyle="bold" />
-    <TextView android:id="@+id/finding_summary" style="@style/Caption" android:layout_marginTop="4dp" />
-    <TextView android:id="@+id/finding_detail" style="@style/Caption" android:layout_marginTop="8dp"
-        android:textColor="@color/ink" android:lineSpacingExtra="4dp" />
+    <TextView android:id="@+id/finding_pid" style="@style/Caption" android:layout_marginTop="4dp" />
+    <TextView android:id="@+id/finding_detail" style="@style/Body" android:layout_marginTop="12dp"
+        android:lineSpacingExtra="3dp" android:visibility="gone" />
+    <TextView android:id="@+id/finding_summary" style="@style/Caption" android:layout_marginTop="12dp" />
+    <TextView android:id="@+id/expand_detail" style="@style/Caption" android:textColor="@color/action"
+        android:gravity="end|center_vertical" android:layout_marginTop="8dp" android:textStyle="bold" />
 </LinearLayout>

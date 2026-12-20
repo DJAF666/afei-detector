@@ -1,51 +1,136 @@
 package local.maple.monitor;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.os.Build;
 import android.os.Debug;
+import android.os.Process;
 import android.os.SystemClock;
 import android.view.InputDevice;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import local.maple.monitor.Engine.Reading;
 
-/** 每个前台片段独立调度；慢来源不会被追赶式补采，也不会造成虚构的连续命中。 */
-final class Sampler {
+/** 每轮检测独立调度；切换页面不重置基线，慢来源不会被追赶式补采。 */
+final class Sampler implements Session.Collector {
     private final Context app;
     private final RuleBook book;
     private final Map<String, Long> due = new HashMap<>();
     private final ClockWindows clocks = new ClockWindows();
+    private final GpuWindows graphics = new GpuWindows();
     private final Timing calls = new Timing(50_000L);
-    final InputWindow input = new InputWindow();
+    private final InputWindow input = new InputWindow();
+    private final PidScanner scanner = new PidScanner(new PidScanner.Backend() {
+        @Override public long start() { return NativeRead.pidScanStart(); }
+        @Override public long[] snapshot(long handle) { return NativeRead.pidScanSnapshot(handle); }
+        @Override public void release(long handle, int candidate) { NativeRead.pidScanRelease(handle, candidate); }
+        @Override public void stop(long handle) { NativeRead.pidScanStop(handle); }
+    });
+
+    @Override public InputWindow input() { return input; }
 
     Sampler(Context context, RuleBook book) {
         this.app = context.getApplicationContext();
         this.book = book;
     }
 
-    Map<Integer, Reading> collect(long now) throws InterruptedException {
+    @Override
+    public GpuWindows.Frame collectGraphics() {
+        if (!NativeRead.READY) return graphics.unavailable("NO_NATIVE");
+        try {
+            return graphics.decode(NativeRead.graphicsWindow());
+        } catch (LinkageError missing) {
+            return graphics.unavailable("NO_NATIVE");
+        } catch (SecurityException denied) {
+            return graphics.unavailable("ACCESS");
+        }
+    }
+
+    @Override
+    public synchronized PidWindow.Frame collectPids(long now, PidWindow window) {
+        if (!scanner.accepts(window)) return window.unavailable(now, "PID_CHANGED");
+        if (Build.VERSION.SDK_INT < 31) return window.unavailable(now, "UNSUPPORTED");
+        if (!NativeRead.READY) return window.unavailable(now, "NO_NATIVE");
+        try {
+            PidScan scan = scanner.read(window);
+            Map<Integer, Integer> visible = window.target == PidWindow.AUTO
+                    ? visibleProcesses() : Collections.emptyMap();
+            PidWindow.Frame frame = window.collect(now, Process.myPid(), Process.myTid(), visible, scan,
+                    NativeRead::pidStatus, () -> new LocalFiles().origin());
+            releaseFinished(window, scan, frame);
+            return frame;
+        } catch (LinkageError missing) {
+            return window.unavailable(now, "NO_NATIVE");
+        } catch (SecurityException denied) {
+            return window.unavailable(now, "ACCESS");
+        }
+    }
+
+    @Override public synchronized void selectPid(PidWindow window) { scanner.select(window); }
+    @Override public synchronized void close() { scanner.close(); }
+
+    private void releaseFinished(PidWindow window, PidScan scan, PidWindow.Frame frame) {
+        if (scan == null || scan.candidate == 0) return;
+        for (PidWindow.Hit hit : frame.hits) {
+            if (hit.pid == scan.candidate) return;
+        }
+        scanner.release(window, scan.candidate);
+    }
+
+    // null 表示来源不可用，不能当作成功取得空列表，更不能推断某个号码缺失。
+    private Map<Integer, Integer> visibleProcesses() {
+        try {
+            return systemProcesses();
+        } catch (SecurityException denied) {
+            // 系统列表失败不能遮蔽独立数值探测的候选。
+            return null;
+        }
+    }
+
+    private Map<Integer, Integer> systemProcesses() {
+        ActivityManager manager = app.getSystemService(ActivityManager.class);
+        List<ActivityManager.RunningAppProcessInfo> processes = manager == null ? null : manager.getRunningAppProcesses();
+        if (processes == null) return null;
+        Map<Integer, Integer> result = new LinkedHashMap<>();
+        for (ActivityManager.RunningAppProcessInfo process : processes) {
+            if (process != null && process.uid >= 0) result.put(process.pid, process.uid);
+        }
+        return result;
+    }
+
+    @Override
+    public Map<Integer, Reading> collect(long now) throws InterruptedException {
         Map<Integer, Reading> results = new LinkedHashMap<>();
         if (now >= clocks.nextAt()) collectClocks(now, results);
         LocalFiles files = new LocalFiles();
         RuntimeView runtime = new RuntimeView(app);
         for (RuleBook.Rule rule : book.rules.values()) {
-            if (!rule.enabled() || rule.number == 107 || rule.number == 108) continue;
+            if (!rule.enabled() || rule.multiTarget() || rule.number == 107 || rule.number == 108) continue;
             if (due.getOrDefault(rule.source, 0L) > now) continue;
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             results.put(rule.number, read(rule.number, files, runtime));
         }
-        for (int n : results.keySet()) {
+        Engine.Origin origin = null;
+        for (Map.Entry<Integer, Reading> entry : results.entrySet()) {
+            if (entry.getValue().state == Engine.State.OBSERVED) {
+                if (origin == null) origin = files.origin();
+                entry.setValue(entry.getValue().withOrigin(origin));
+            }
+            int n = entry.getKey();
             RuleBook.Rule rule = book.rules.get(n);
             if (n != 107 && n != 108) due.put(rule.source, now + rule.collectorPeriod);
         }
         return results;
     }
 
-    long nextDelay(long now) {
+    @Override
+    public long nextDelay(long now) {
         long earliest = clocks.nextAt();
         for (long time : due.values()) earliest = Math.min(time, earliest);
         return Math.max(20, earliest - now);

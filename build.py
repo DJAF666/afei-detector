@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parent
 TEMP = ROOT / '.tmp'
-OUTPUT = ROOT / 'build' / 'MapleMonitor.apk'
+OUTPUT = ROOT / 'build' / '阿飞检测.apk'
 PACKAGE = 'local.maple.monitor'
 PACKAGE_DIR = Path(*PACKAGE.split('.'))
 ASSETS = ('assets/rules.tsv', 'assets/families.tsv')
@@ -36,6 +36,19 @@ def regression(work):
         '-classpath', classes, '-sourcepath', 'src', '-d', classes,
         Path('test') / PACKAGE_DIR / 'Regression.java')
     run(JDK / 'java.exe', '-ea', '-cp', classes, PACKAGE + '.Regression')
+
+
+def native_regression(work, clang):
+    source = ROOT / 'test/native/pid_scan_test.cpp'
+    object_file, program = work / 'pid-scan-test.obj', work / 'pid-scan-test.exe'
+    # 与 APK 共用纯状态头文件；无 CRT 的主机回归不是 Android 系统调用实测。
+    run(clang, '--target=x86_64-pc-windows-msvc', '-std=c++17', '-O2',
+        '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-fno-exceptions', '-fno-rtti',
+        '-fno-stack-protector', '-fno-builtin', '-c', source, '-o', object_file)
+    run(clang.parent / 'ld.lld.exe', '-flavor', 'link', '/entry:pid_test_start',
+        '/subsystem:console', '/nodefaultlib', '/out:' + str(program), object_file)
+    run(program)
+    print('PASS native_pid_scan (shared state/limit/budget/control logic, host exit=0)')
 
 
 def sdk_paths():
@@ -92,9 +105,11 @@ def native_libs(work, clang, minimum):
         dest = work / 'lib' / abi / 'libobservations.so'
         dest.parent.mkdir(parents=True)
         run(clang, f'--target={triple}{minimum}', '-std=c++17', '-O2', '-fPIC', '-shared',
-            '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-fvisibility=hidden', '-nostdlib++',
+            # 采集库仅通过返回值报告失败，不链接 C++ 异常运行时；保留正常返回的 RAII 清理。
+            '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-fvisibility=hidden', '-fno-exceptions', '-nostdlib++',
             '-Wl,-soname,libobservations.so', '-Wl,-z,defs,-z,max-page-size=16384', '-Wl,-s',
-            'native/observations.cpp', 'native/socket_inventory.cpp', '-ldl', '-o', dest)
+            'native/observations.cpp', 'native/socket_inventory.cpp', 'native/gpu_window.cpp', 'native/pid_scan.cpp',
+            '-ldl', '-o', dest)
         result.append(dest)
     return result
 
@@ -152,8 +167,10 @@ def verify(apk, tools, minimum, target):
                 raise ValueError('APK asset mismatch: ' + asset)
     aapt = tools / 'aapt2.exe'
     permissions = run(aapt, 'dump', 'permissions', apk, capture=True).splitlines()
-    if [line.strip() for line in permissions if line.strip()] != ['package: ' + PACKAGE]:
-        raise ValueError('Expected a permission-free local APK')
+    expected_permissions = {'package: ' + PACKAGE, *(f"uses-permission: name='android.permission.{name}'"
+                             for name in ('FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE', 'POST_NOTIFICATIONS'))}
+    if {line.strip() for line in permissions if line.strip()} != expected_permissions:
+        raise ValueError('APK permissions differ from the local monitor allowlist: ' + repr(permissions))
     label = ET.parse(ROOT / 'res/values/strings.xml').findtext("string[@name='app_name']")
     info = run(aapt, 'dump', 'badging', apk, capture=True)
     for field in (f"package: name='{PACKAGE}'", f"application-label:'{label}'",
@@ -162,7 +179,7 @@ def verify(apk, tools, minimum, target):
         if field not in info:
             raise ValueError('APK metadata mismatch: ' + field)
         print(field)
-    print('Verified no requested permissions, rule assets, APK entries, CRCs, alignment and native ABIs:',
+    print('Verified foreground service and notification permissions only, rule assets, APK entries, CRCs, alignment and native ABIs:',
           ', '.join(TARGETS))
 
 
@@ -192,12 +209,16 @@ def build(work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test-only', action='store_true')
+    parser.add_argument('--test-native', action='store_true',
+                        help='Also test native PID scan state on Windows using the installed NDK')
     args = parser.parse_args()
     TEMP.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=TEMP, prefix='build-') as folder:
         work = Path(folder)
         os.environ.update(TEMP=folder, TMP=folder, TMPDIR=folder)
         regression(work)
+        if args.test_native or not args.test_only:
+            native_regression(work, sdk_paths()[2])
         if not args.test_only:
             build(work)
 

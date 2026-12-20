@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"
+    android:layout_marginTop="12dp">
+    <LinearLayout android:id="@+id/group_header" style="@style/Panel" android:orientation="horizontal"
+        android:gravity="center_vertical" android:clickable="true" android:focusable="true"
+        android:minHeight="@dimen/button_height" android:padding="@dimen/gutter"
+        android:foreground="?android:attr/selectableItemBackground">
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <TextView android:id="@+id/group_title" style="@style/Body" android:textStyle="bold" />
+            <TextView android:id="@+id/group_summary" style="@style/Caption" android:layout_marginTop="4dp" />
+        </LinearLayout>
+        <ImageView android:id="@+id/caret" android:layout_width="24dp" android:layout_height="24dp"
+            android:layout_marginStart="8dp" android:src="@drawable/caret" android:importantForAccessibility="no" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/records" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone" />
+</LinearLayout>

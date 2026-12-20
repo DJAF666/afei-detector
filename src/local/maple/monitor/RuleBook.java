@@ -45,6 +45,11 @@ final class RuleBook {
             return mode.equals("probe") || mode.equals("local") || mode.equals("inventory");
         }
 
+        boolean graphics() { return number == GpuWindows.SF || number == GpuWindows.GPU; }
+
+        // 同一窗口可能有多个对象，不能按单一读数累计或跨对象佐证。
+        boolean multiTarget() { return graphics() || number == ProcessStatusReport.PIDFD; }
+
         long gap(long sourceSlack) {
             // cgroup 成员复核使用独立采样间隔，不能沿用通用矩阵的宽限时间。
             if (number == 14) return 2_500L;

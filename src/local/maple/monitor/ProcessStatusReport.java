@@ -7,8 +7,11 @@ import java.util.regex.Pattern;
 /** 离线核验版本 1 的进程状态文本。仅解析给定的报告，不查询进程或调用报告中的接口。 */
 final class ProcessStatusReport {
     enum State { INVALID, STALE, VALID }
-    private static final int MAX_CHARS = 262_144, MAX_RECORDS = 42, MAX_PID = 4_194_304;
-    private static final int DOMAIN = 112, PIDFD = 113, CROSS = 114;
+    private static final int MAX_CHARS = 262_144, MAX_RECORDS = 42;
+    static final int MAX_PID = 4_194_304, PIDFD = 113;
+    static final int MIN_CONFIRMATIONS = 5;
+    static final long MIN_SPAN_MS = 4000;
+    private static final int DOMAIN = 112, CROSS = 114;
     private static final int PIDFD_MASK = 15, CROSS_MASK = 127;
     private static final long REPORT_AGE_MS = 2500, MAX_AGE_MS = 10_000, MIN_STEP_MS = 75;
     private static final Pattern ROOT_CONTEXT = Pattern.compile(
@@ -103,8 +106,17 @@ final class ProcessStatusReport {
         int count = number(row[4], 0, Integer.MAX_VALUE);
         long first = value(row[5], 0, at), last = value(row[6], first, at);
         int mask = number(row[7], 0, PIDFD_MASK);
-        return pidfdMask == PIDFD_MASK && mask == PIDFD_MASK && open == -3 && (exists == 0 || exists == -1)
-                && count >= 5 && last - first >= 4000 && at - last <= MAX_AGE_MS;
+        return pidfdMask == PIDFD_MASK && mask == PIDFD_MASK && at - last <= MAX_AGE_MS
+                && conflict(open, exists) && confirmed(count, last - first);
+    }
+
+    // 离线报告和实时采样都使用负 errno；-1 在这里专指 EPERM，不是所有失败的统称。
+    static boolean conflict(int open, int exists) {
+        return open == -3 && (exists == 0 || exists == -1);
+    }
+
+    static boolean confirmed(int count, long spanMs) {
+        return count >= MIN_CONFIRMATIONS && spanMs >= MIN_SPAN_MS;
     }
 
     private boolean cross(String[] row) {

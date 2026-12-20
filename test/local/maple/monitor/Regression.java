@@ -14,6 +14,9 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** 与 APK 共用 Java 实现；不用 Android 的桩方法代替实机读数。 */
 public final class Regression {
@@ -33,6 +36,9 @@ public final class Regression {
         suite.correlation();
         suite.multiplePartners();
         suite.records();
+        suite.continuity();
+        suite.groupsAndVerdicts();
+        suite.serviceErrors();
         suite.noData();
         suite.files();
         suite.deletionMarkers();
@@ -42,6 +48,10 @@ public final class Regression {
         suite.classEvidence();
         suite.inputs();
         suite.graphics();
+        suite.renderReplay();
+        suite.renderSummary();
+        suite.renderGaps();
+        suite.renderSession();
         suite.sfCpu();
         suite.timing();
         suite.distinctRelationships();
@@ -52,6 +62,7 @@ public final class Regression {
         suite.reports();
         suite.selfCgroup();
         suite.processReports();
+        suite.pidChecks();
         suite.crossReports();
         suite.processViews();
         System.out.println("PASS assertions=" + suite.assertions + " checks=" + suite.book.checks
@@ -84,9 +95,15 @@ public final class Regression {
         check(sources.size() == 45 && ids.size() == 115, "total");
         check(book.rules.get(3).gap(99999) == 30000, "slack cap");
         check(book.periods.get("runtime_process") == 250 && book.rules.get(3).gap(0) == 2500, "distinct periods");
-        check(book.rules.get(25).collectorPeriod == 100 && book.rules.get(106).collectorPeriod == 100, "offline cadence");
-        check(book.checks == 67 && book.inventories == 2 && book.periods.size() == 32, "active catalog");
-        check(book.windows == 7 && book.rules.size() - book.checks - book.inventories - book.windows == 39,
+        check(book.rules.get(25).collectorPeriod == 100 && book.rules.get(106).collectorPeriod == 100, "declared cadence");
+        check(book.rules.get(106).enabled() && book.rules.get(111).enabled()
+                && book.periods.get("native_gpu") == 100, "both rendering points are live");
+        RuleBook.Rule pid = book.rules.get(113);
+        check(book.rules.get(112).enabled() && pid.enabled() && pid.multiTarget() && pid.rounds == 5
+                && pid.grade == RuleBook.ALERT && !pid.paired && book.rules.get(114).mode.equals("window")
+                && book.periods.get("process_status") == 200, "own domain and PID live, cross-check offline");
+        check(book.checks == 70 && book.inventories == 2 && book.periods.size() == 33, "active catalog");
+        check(book.windows == 4 && book.rules.size() - book.checks - book.inventories - book.windows == 39,
                 "offline windows separate from unbound catalog");
         check(book.rules.get(109).gap(30000) == 60500, "slow source");
         try {
@@ -99,6 +116,13 @@ public final class Regression {
         for (RuleBook.Rule r : book.rules.values()) {
             if (!r.enabled()) continue;
             Engine e = new Engine(book);
+            if (r.multiTarget()) {
+                try {
+                    feed(e, 1, r.number, HIT);
+                    throw new AssertionError("scalar input accepted for window " + r.number);
+                } catch (IllegalArgumentException expected) { check(true, "no generic threshold " + r.number); }
+                continue;
+            }
             for (int i = 0; i < r.rounds; i++) {
                 feed(e, r.period * i, r.number, HIT);
                 boolean eligible = i + 1 >= r.rounds && !r.paired && !r.mode.equals("inventory");
@@ -197,6 +221,110 @@ public final class Regression {
         check(e.snapshot(10).triggers == 0, "no inherited hit");
         e.accept(2010, batch, 0);
         check(e.snapshot(2010).triggers == 1, "no inherited deduplication");
+    }
+
+    private static final class TestCollector implements Session.Collector {
+        final AtomicLong clock = new AtomicLong();
+        final InputWindow input = new InputWindow();
+        final CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        final CountDownLatch committed = new CountDownLatch(1);
+        int calls;
+
+        @Override public InputWindow input() { return input; }
+
+        @Override public Map<Integer, Engine.Reading> collect(long now) throws InterruptedException {
+            if (++calls == 2) {
+                entered.countDown();
+                release.await();
+            }
+            clock.addAndGet(1000);
+            return Collections.singletonMap(3, HIT);
+        }
+
+        @Override public long nextDelay(long now) {
+            if (calls < 3) return 1;
+            committed.countDown();
+            return 60_000;
+        }
+    }
+
+    private void continuity() throws InterruptedException {
+        TestCollector collector = new TestCollector();
+        Session session = new Session(book, "self", collector.clock::get);
+        long first = session.prepareStart();
+        check(session.prepareStart() == 0 && session.starting(first), "one service request");
+        session.start(first, collector, () -> { throw new AssertionError("unexpected sampling failure"); });
+        check(collector.entered.await(3, TimeUnit.SECONDS), "first sample committed");
+        MonitorState front = MonitorState.capture(session);
+        check(front.snapshot.lastValid == 0 && front.mode == Session.Mode.ACTIVE, "front sample");
+        collector.release.countDown();
+        check(collector.committed.await(3, TimeUnit.SECONDS), "samples with no page attached");
+        MonitorState back = MonitorState.capture(session);
+        check(back.now == 3000 && back.snapshot.lastValid == 2000 && back.snapshot.triggers == 2,
+                "return to same round with new evidence, not just elapsed time");
+        check(front.snapshot.triggers == 0 && session.prepareStart() == 0, "no duplicate collector");
+        session.stop(first);
+        Engine.Snapshot frozen = session.snapshot();
+        collector.clock.addAndGet(9000);
+        check(session.age() == 3000 && session.input() == null && session.mode() == Session.Mode.STOPPED, "stop freezes");
+        check(MonitorState.capture(session).verdict == MonitorState.Verdict.ALERT, "verdict after stop");
+        long denied = session.prepareStart();
+        session.stop(denied);
+        check(session.mode() == Session.Mode.STOPPED && session.snapshot() == frozen, "startup rejection keeps report");
+        long next = session.prepareStart();
+        session.start(next, new TestCollector(), () -> { throw new AssertionError("cancel is not failure"); });
+        session.stop(first);
+        check(session.mode() == Session.Mode.ACTIVE && session.snapshot().triggers == 0, "old stop cannot cancel restart");
+        session.stop(next);
+        session.clear();
+        check(session.mode() == Session.Mode.IDLE && session.snapshot().samples.isEmpty(), "manual reset");
+    }
+
+    private void serviceErrors() throws InterruptedException {
+        Session session = new Session(book, "self", () -> 0L);
+        CountDownLatch failed = new CountDownLatch(1);
+        Session.Collector broken = new Session.Collector() {
+            @Override public InputWindow input() { return null; }
+            @Override public long nextDelay(long now) { return 1; }
+            @Override public Map<Integer, Engine.Reading> collect(long now) { throw new IllegalStateException(); }
+        };
+        long round = session.prepareStart();
+        session.start(round, broken, failed::countDown);
+        check(failed.await(3, TimeUnit.SECONDS), "service receives failure without activity");
+        session.stop(round);
+        check(MonitorState.capture(session).verdict == MonitorState.Verdict.FAILED, "failure survives service teardown");
+    }
+
+    private void groupsAndVerdicts() throws IOException {
+        Engine e = new Engine(book);
+        Session.Mode mode = Session.Mode.ACTIVE;
+        check(new MonitorState(mode, e.snapshot(0), 0).verdict == MonitorState.Verdict.COLLECTING, "warmup");
+        feed(e, 5000, 3, Engine.Reading.missing("ACCESS"));
+        check(new MonitorState(mode, e.snapshot(5000), 5000).verdict == MonitorState.Verdict.INSUFFICIENT, "no data");
+        feed(e, 5100, 3, CLEAR);
+        check(new MonitorState(mode, e.snapshot(5100), 5100).verdict == MonitorState.Verdict.CLEAR, "valid sample");
+        check(new MonitorState(mode, e.snapshot(5100), 8200).verdict == MonitorState.Verdict.STALE, "sampling gap");
+        Engine.Origin origin = new Engine.Origin(42, 10001, "private-context", "private-caps");
+        Engine.Reading a = Engine.Reading.of(true, "a", "a").withOrigin(origin);
+        Engine.Reading b = Engine.Reading.of(true, "b", "b").withOrigin(origin);
+        feed(e, 9000, 104, a);
+        check(new MonitorState(mode, e.snapshot(9000), 9000).verdict == MonitorState.Verdict.PENDING, "unconfirmed");
+        feed(e, 10001, 104, a);
+        feed(e, 11010, 104, a);
+        feed(e, 12000, 104, b);
+        feed(e, 13000, 104, b);
+        MonitorState state = new MonitorState(mode, e.snapshot(13000), 13000);
+        MonitorState.Group group = state.groups.get(book.rules.get(104).id);
+        check(state.verdict == MonitorState.Verdict.WATCH && state.groups.size() == 1, "watch group");
+        check(group.records.size() == 2 && group.triggers == 3 && group.collectorPids.size() == 1, "distinct records");
+        check(group.records.get(0).sample.confirmationMs() == 2010 && group.records.get(1).sample.confirmationMs() == 1000,
+                "actual streak durations split by object");
+        feed(e, 13100, 112, HIT);
+        MonitorState alert = new MonitorState(mode, e.snapshot(13100), 13100);
+        check(alert.verdict == MonitorState.Verdict.ALERT && alert.groups.size() == 2, "alert precedes watch");
+        check(alert.snapshot.triggers == 4 && alert.snapshot.findings.size() == 3, "totals");
+        check(!report(alert.snapshot).contains("private-"), "origin is local, not exported");
+        check(MonitorState.clock(59_999).equals("00:59") && MonitorState.clock(3_600_000).equals("01:00:00"), "hours");
     }
 
     private void noData() {
@@ -361,6 +489,143 @@ public final class Regression {
         g.reset();
         for (int i = 0; i < 22; i++) check(g.accept(1 + i % 2, 120, 0, true) == 0, "independent median");
         check(g.accept(1, Double.NaN, 0, true) == 0 && g.accept(2, 120, 0, true) == 111, "isolated gap");
+    }
+
+    // 300 ms 内完成 30 次，SOP 可逐次变化，也可合并变化。未填槽保持全零。
+    private static long[] gpuFrame(int index) {
+        long[] data = new long[3 + 99 * 5];
+        data[0] = 1_000_000_000L + index * 300_000_000L;
+        data[1] = data[0] + 300_000_000L;
+        data[2] = 2_000_000L;
+        return data;
+    }
+
+    private static void slot(long[] data, int id, long counter, long changes) {
+        int p = 3 + (id - 1) * 5;
+        data[p] = data[p + 1] = counter;
+        data[p + 2] = data[p + 3] = counter + 30;
+        data[p + 4] = changes;
+    }
+
+    private void renderReplay() throws IOException {
+        Engine e = new Engine(book);
+        GpuWindows windows = new GpuWindows();
+        for (int i = 0; i < 184; i++) {
+            long[] data = gpuFrame(i);
+            long counter = 10 + 30L * i;
+            if (i >= 16) slot(data, 1, counter, 30);
+            slot(data, 2, counter, 10);
+            if (i >= 160) slot(data, 3, counter, 10);
+            if (i >= 171) slot(data, 4, counter, 10);
+            slot(data, 5, counter, -1);
+            long now = (i + 1) * 300L;
+            e.acceptGraphics("self", now, windows.decode(data));
+            if (i == 10) check(e.snapshot(now).findings.isEmpty(), "median not ready after two hits");
+            if (i == 11) check(e.snapshot(now).triggers == 1, "no second confirmation threshold");
+        }
+        Engine.Snapshot snap = e.snapshot(55200);
+        MonitorState state = new MonitorState(Session.Mode.ACTIVE, snap, 55200);
+        MonitorState.Group sf = state.groups.get(book.rules.get(106).id);
+        MonitorState.Group gpu = state.groups.get(book.rules.get(111).id);
+        check(state.verdict == MonitorState.Verdict.ALERT && state.groups.size() == 2, "SF precedes GPU");
+        check(sf.records.size() == 1 && sf.triggers == 55 && sf.records.get(0).grade == RuleBook.ALERT, "SF group");
+        check(gpu.records.size() == 3 && gpu.triggers == 188 && gpu.records.get(0).grade == RuleBook.WATCH, "GPU group");
+        check(gpu.records.get(0).times == 173 && gpu.records.get(1).times == 13 && gpu.records.get(2).times == 2,
+                "same-frame slots stay distinct");
+        check(snap.valid == 2 && snap.triggers == 243 && snap.seconds[29] == Engine.EVENT, "render coverage by rule");
+        feed(e, 55201, 3, CLEAR);
+        check(e.snapshot(55201).triggers == 243, "other sources cannot replay confirmed render samples");
+        String text = report(snap);
+        check(text.contains("findings=4\ntriggers=243") && !text.contains("slot="), "no raw GPU evidence exported");
+    }
+
+    private void renderSummary() {
+        Engine e = new Engine(book);
+        GpuWindows windows = new GpuWindows();
+        for (int i = 0; i < 13; i++) {
+            long[] data = gpuFrame(i);
+            long counter = 10 + 30L * i;
+            slot(data, 1, counter, 30);
+            slot(data, 2, counter, 30);
+            slot(data, 3, counter, 10);
+            e.acceptGraphics("self", 300L * (i + 1), windows.decode(data));
+        }
+        MonitorState live = new MonitorState(Session.Mode.ACTIVE, e.snapshot(3900), 3900);
+        check(live.snapshot.samples.get(GpuWindows.SF).value.state == Engine.State.CLEAR
+                && live.graphicsTriggers(GpuWindows.SF) == 6, "SF history survives a clear window");
+        check(live.snapshot.samples.get(GpuWindows.GPU).value.state == Engine.State.OBSERVED
+                && live.graphicsTriggers(GpuWindows.GPU) == 2, "GPU summary stays independent");
+        e.acceptGraphics("self", 4200, windows.decode(new long[]{-2}));
+        MonitorState stopped = new MonitorState(Session.Mode.STOPPED, e.snapshot(4200), 4200);
+        check(stopped.valid == 0 && stopped.graphicsTriggers(GpuWindows.SF) == 6
+                && stopped.graphicsTriggers(GpuWindows.GPU) == 2, "lost access does not erase round totals");
+        e.reset();
+        MonitorState reset = new MonitorState(Session.Mode.IDLE, e.snapshot(0), 0);
+        check(reset.graphicsTriggers(GpuWindows.SF) == 0 && reset.graphicsTriggers(GpuWindows.GPU) == 0,
+                "reset clears both graphics summaries");
+    }
+
+    private void renderGaps() {
+        Engine e = new Engine(book);
+        GpuWindows windows = new GpuWindows();
+        for (int i = 0; i < 12; i++) {
+            long[] data = gpuFrame(i);
+            slot(data, 1, 10 + 30L * i, i == 0 ? -1 : 30);
+            slot(data, 2, (i % 5) * 30L + 10, 30);
+            slot(data, 3, 100 + 30L * i, i == 5 ? -2 : 10);
+            if (i == 8) data[2] = 50_000_001;
+            e.acceptGraphics("self", 300L * (i + 1), windows.decode(data));
+        }
+        check(e.snapshot(3600).findings.isEmpty(), "exclude own, reset rolled-back, partial and interrupted slots");
+        e.acceptGraphics("self", 3900, windows.decode(gpuFrame(12)));
+        check(e.snapshot(3900).valid == 0, "empty shadow not a negative result");
+        e.acceptGraphics("self", 4000, windows.decode(new long[]{-4}));
+        check(e.snapshot(4000).samples.get(106).value.state == Engine.State.UNAVAILABLE, "ownership unknown");
+        check(e.snapshot(4000).samples.get(111).value.detail.equals("GPU_SELF"), "ownership reason");
+        for (int i = 0; i < 6; i++) {
+            long[] data = gpuFrame(i + 14);
+            slot(data, 99, 30L * i + 1, 30);
+            GpuWindows.Frame frame = windows.decode(data);
+            e.acceptGraphics("self", 4500L + 300L * i, frame);
+            e.acceptGraphics("self", 4500L + 300L * i, frame);
+        }
+        Engine.Snapshot confirmed = e.snapshot(6000);
+        check(confirmed.triggers == 1 && confirmed.findings.get(0).sample.confirmationMs() == 1800, "six valid windows");
+        e.acceptGraphics("self", 6300, windows.decode(new long[]{-2}));
+        check(e.snapshot(6300).valid == 0 && e.snapshot(6300).triggers == 1, "access lost, history retained");
+    }
+
+    private void renderSession() throws InterruptedException {
+        CountDownLatch committed = new CountDownLatch(1);
+        CountDownLatch cancelled = new CountDownLatch(1);
+        AtomicLong clock = new AtomicLong();
+        Session.Collector collector = new Session.Collector() {
+            private final GpuWindows windows = new GpuWindows();
+            private int index;
+            @Override public InputWindow input() { return null; }
+            @Override public long nextDelay(long now) { return 60_000; }
+            @Override public Map<Integer, Engine.Reading> collect(long now) { return Collections.emptyMap(); }
+            @Override public GpuWindows.Frame collectGraphics() throws InterruptedException {
+                if (index == 6) {
+                    committed.countDown();
+                    try { new CountDownLatch(1).await(); }
+                    finally { cancelled.countDown(); }
+                }
+                long[] data = gpuFrame(index);
+                slot(data, 1, 10 + 30L * index++, 30);
+                clock.addAndGet(300);
+                return windows.decode(data);
+            }
+        };
+        Session session = new Session(book, "self", clock::get);
+        long token = session.prepareStart();
+        session.start(token, collector, () -> { throw new AssertionError("graphics worker failure"); });
+        boolean ready = committed.await(3, TimeUnit.SECONDS);
+        session.stop(token);
+        check(ready && cancelled.await(3, TimeUnit.SECONDS), "independent graphics task stopped");
+        check(session.snapshot().triggers == 1 && session.mode() == Session.Mode.STOPPED, "frozen render findings");
+        session.clear();
+        check(session.snapshot().findings.isEmpty(), "clear render findings");
     }
 
     private void sfCpu() {
@@ -612,6 +877,673 @@ public final class Regression {
     private static final String DOMAIN = "DOMAIN|51|100|10001|10001|1|753a723a73753a7330|1|2|4925|5000|0;";
     private static final String PIDFD = "PIDFD|51|-3|0|5|1000|5000|15;";
     private static final String CROSS = "CROSS|51|127|4775|13|3|22|13|4850|13|3|0|13|4925|13|3|22|13|5000|13|3|0|13;";
+
+    private static final Engine.Origin PID_ORIGIN = new Engine.Origin(42, 10281,
+            "u:r:untrusted_app:s0:c25,c257,c512,c768", "0000000000000000");
+
+    private void pidChecks() throws IOException, InterruptedException {
+        pidReplay();
+        pidControls();
+        pidContinuity();
+        pidSession();
+        pidSources();
+        pidComparison();
+        pidFailures();
+        pidInputs();
+        pidThresholds();
+        pidBreaks();
+        pidPartial();
+        pidMixedCoverage();
+        pidHistory();
+        pidScanFrames();
+        pidScanSources();
+        pidScanCoverage();
+        pidScanFailures();
+        pidScanHistory();
+        pidScannerLifecycle();
+        pidCollectorLifecycle();
+    }
+
+    private static PidScan scanFrame(int status, int candidate) {
+        boolean cooling = status == PidScan.COOLDOWN;
+        return PidScan.decode(new long[]{1, status, 65536, candidate > 0 ? candidate + 1 : 1,
+                cooling ? 3 : 0, candidate > 0 ? candidate : cooling ? 196608 : 0,
+                cooling ? 300000 : 0, candidate});
+    }
+
+    private static PidWindow.Frame scanned(PidWindow window, long now, Map<Integer, Integer> visible,
+                                            PidScan scan, int... pair) {
+        return window.collect(now, PID_ORIGIN.pid, 43, visible, scan,
+                pid -> pid == PID_ORIGIN.pid ? new int[]{0, 0} : pair, () -> PID_ORIGIN);
+    }
+
+    private static PidWindow.Hit pidHit(PidWindow.Frame frame, int pid) {
+        for (PidWindow.Hit hit : frame.hits) if (hit.pid == pid) return hit;
+        throw new AssertionError("missing PID hit " + pid);
+    }
+
+    private void pidScanFrames() {
+        long[] raw = {1, PidScan.HOLDING, 65536, 52, 0, 51, 0, 51};
+        PidScan held = PidScan.decode(raw);
+        raw[7] = 52;
+        check(held.healthy() && held.candidate == 51 && held.cursor == 52 && held.visited == 51,
+                "native snapshot is immutable and still requires confirmation");
+        for (int status = PidScan.SCANNING; status <= PidScan.READ_FAILED; status++) {
+            PidScan sample = scanFrame(status, status == PidScan.HOLDING ? 51 : 0);
+            check(sample.status == status && sample.healthy() == (status <= PidScan.COOLDOWN),
+                    "scan protocol status " + status);
+        }
+        long[][] malformed = {null, {}, {1, 0, 65536, 1, 0, 0, 0}, {1, 0, 65536, 1, 0, 0, 0, 0, 0},
+                {2, 0, 65536, 1, 0, 0, 0, 0}, {1, -1, 65536, 1, 0, 0, 0, 0},
+                {1, 6, 65536, 1, 0, 0, 0, 0}, {1, 0, 65535, 1, 0, 0, 0, 0},
+                {1, 0, 262145, 1, 0, 0, 0, 0}, {1, 0, 65536, 0, 0, 0, 0, 0},
+                {1, 0, 65536, 65537, 0, 0, 0, 0}, {1, 0, 65536, 1, -1, 0, 0, 0},
+                {1, 0, 65536, 1, 4, 0, 0, 0}, {1, 0, 65536, 1, 0, -1, 0, 0},
+                {1, 2, 65536, 1, 3, 196608, -1, 0}, {1, 2, 65536, 1, 3, 196608, 300001, 0},
+                {1, 2, 65536, 1, 3, 196608, Long.MAX_VALUE, 0}, {1, 1, 65536, 52, 0, 51, 0, 0},
+                {1, 1, 65536, 52, 0, 51, 0, -1}, {1, 1, 65536, 52, 0, 51, 0, 65537},
+                {1, 0, 65536, 52, 0, 51, 0, 51}};
+        for (long[] invalid : malformed) {
+            PidScan sample = PidScan.decode(invalid);
+            check(sample.status == -1 && !sample.healthy() && "PID_SCAN_FORMAT".equals(sample.problem),
+                    "reject malformed native snapshot");
+        }
+        check(scanFrame(PidScan.COOLDOWN, 0).cooldownRemainingMs == 300000, "five minute cooldown boundary");
+        check(PidScan.decode(new long[]{1, 0, 262144, 262144, 3, Long.MAX_VALUE, 0, 0}).healthy(),
+                "bounded cursor and cumulative 64-bit visit count");
+    }
+
+    private void pidScanSources() {
+        PidWindow auto = new PidWindow(PidWindow.AUTO);
+        PidScan scan = scanFrame(PidScan.HOLDING, 51);
+        PidWindow.Frame range = scanned(auto, 0, null, scan, -3, -1);
+        PidWindow.Hit hit = pidHit(range, 51);
+        check(hit.automatic && hit.source == PidWindow.Source.RANGE && hit.uid == -1 && hit.count == 1,
+                "native discovery works without a system list or invented UID");
+        PidCoverage.View view = range.coverage.view(null, null);
+        check(view.systemUnavailable && view.scan == scan && view.candidates == 1 && view.valid == 1,
+                "scan and system availability are separate evidence");
+        Map<Integer, Integer> visible = new LinkedHashMap<>();
+        visible.put(51, 10051);
+        visible.put(52, 10052);
+        PidWindow.Frame both = scanned(auto, 1000, visible, scan, -3, -1);
+        check(both.hits.size() == 2 && pidHit(both, 51).source == PidWindow.Source.BOTH
+                && pidHit(both, 51).uid == 10051 && pidHit(both, 51).count == 1
+                && pidHit(both, 52).source == PidWindow.Source.SYSTEM,
+                "deduplicate matching sources and restart on newly known UID");
+        PidWindow.Frame unknown = scanned(new PidWindow(0), 0, Collections.singletonMap(51, -1),
+                scanFrame(PidScan.SCANNING, 0), -3, -1);
+        check(unknown.hits.isEmpty() && unknown.coverage.view(null, null).candidates == 0,
+                "unknown system UID alone cannot grant range provenance");
+        PidWindow.Frame manual = scanned(new PidWindow(52), 0, visible, scan, -3, -1);
+        check(manual.hits.size() == 1 && pidHit(manual, 52).source == PidWindow.Source.MANUAL
+                && pidHit(manual, 52).uid == -1 && manual.coverage.view(null, null).scan == null,
+                "manual mode ignores range candidates and system identity");
+        for (int self : new int[]{42, 43}) {
+            PidWindow.Frame excluded = scanned(new PidWindow(0), 0, null,
+                    scanFrame(PidScan.HOLDING, self), -3, -1);
+            check(excluded.hits.isEmpty() && excluded.coverage.view(null, null).excludedSelf,
+                    "native candidate cannot include collector or sampling thread");
+        }
+    }
+
+    private void pidScanCoverage() {
+        Engine engine = new Engine(book);
+        PidWindow auto = new PidWindow(0);
+        PidScan scan = scanFrame(PidScan.SCANNING, 0);
+        engine.acceptPids("self", 1000, scanned(auto, 1000, null, scan, -3, -1));
+        Engine.Snapshot searching = engine.snapshot(1000);
+        check(searching.valid == 0 && searching.triggers == 0 && searching.pid.candidates == 0
+                && "PID_SCANNING".equals(searching.samples.get(113).value.detail),
+                "zero native candidates means searching, not clear or a missing list");
+        engine.selectPid("self", 51);
+        PidCoverage.Check comparison = engine.snapshot(1001).pid.automatic;
+        check(comparison.result == PidCoverage.Result.NOT_LISTED && comparison.source == null
+                && "PID_NOT_CANDIDATE".equals(comparison.reason),
+                "range discovery absence is not described as system list absence");
+        PidWindow manual = new PidWindow(51);
+        for (long time = 2000; time <= 6000; time += 1000) {
+            engine.acceptPids("self", time, scanned(manual, time, null, scan, -3, -1));
+        }
+        check(engine.snapshot(6000).pid.automatic.time == 1000 && comparison.source == null
+                && engine.snapshot(6000).triggers == 1,
+                "manual samples cannot backfill range discovery coverage");
+        engine.selectPid("self", 0);
+        engine.acceptPids("self", 7000, scanned(new PidWindow(0), 7000, Collections.emptyMap(),
+                scanFrame(PidScan.COOLDOWN, 0), -3, -1));
+        check("PID_SCAN_COOLDOWN".equals(engine.snapshot(7000).samples.get(113).value.detail)
+                && engine.snapshot(7000).pid.scan.rounds == 3, "cooldown remains limited, not normal");
+        engine.acceptPids("self", 8000, scanned(new PidWindow(0), 8000, null,
+                scanFrame(PidScan.HOLDING, 51), -3, 0));
+        engine.selectPid("self", 51);
+        PidCoverage.Check found = engine.snapshot(8001).pid.automatic;
+        check(found.result == PidCoverage.Result.PENDING && found.source == PidWindow.Source.RANGE,
+                "automatic comparison freezes the actual candidate source");
+    }
+
+    private void pidScanFailures() {
+        PidWindow auto = new PidWindow(0);
+        Map<Integer, Integer> visible = Collections.singletonMap(51, 10051);
+        scanned(auto, 0, visible, scanFrame(PidScan.HOLDING, 51), -3, -1);
+        PidWindow.Frame control = auto.collect(1000, 42, 43, visible,
+                scanFrame(PidScan.CONTROL_FAILED, 0), pid -> { throw new AssertionError("failed control read"); },
+                () -> PID_ORIGIN);
+        check(control.hits.isEmpty() && "PID_SCAN_CONTROL".equals(control.status.detail),
+                "native self-test failure cannot be hidden by a usable system list");
+        check(pidHit(scanned(auto, 2000, visible, scanFrame(PidScan.HOLDING, 51), -3, -1), 51).count == 1,
+                "native self-test failure breaks prior confirmation");
+        for (int status : new int[]{PidScan.UNSUPPORTED, PidScan.READ_FAILED}) {
+            PidWindow.Frame partial = scanned(new PidWindow(0), 0, visible, scanFrame(status, 0), 0, 0);
+            PidCoverage.View view = partial.coverage.view(null, null);
+            check("PARTIAL".equals(partial.status.detail) && view.valid == 1 && view.scan.problem != null,
+                    "independent list remains usable but cannot mask failed discovery " + status);
+            PidWindow.Frame absent = scanned(new PidWindow(0), 0, null, scanFrame(status, 0), 0, 0);
+            check(absent.hits.isEmpty() && absent.status.detail.equals(view.scan.problem),
+                    "both discovery sources unavailable " + status);
+        }
+        PidWindow.Frame denied = scanned(new PidWindow(0), 0, visible,
+                scanFrame(PidScan.READ_FAILED, 0), -13, 0);
+        PidCoverage.View mixed = denied.coverage.view(null, null);
+        check("ACCESS".equals(mixed.problem) && "PID_SCAN_READ".equals(mixed.scan.problem),
+                "candidate read failure and scanner failure retain separate attribution");
+        PidWindow.Frame manual = scanned(new PidWindow(51), 0, null,
+                scanFrame(PidScan.CONTROL_FAILED, 0), -3, -1);
+        check(manual.hits.size() == 1 && manual.coverage.view(null, null).scan == null,
+                "manual path runs its own control, not stale automatic scanner controls");
+    }
+
+    private void pidScanHistory() throws IOException {
+        Engine engine = new Engine(book);
+        PidWindow auto = new PidWindow(0);
+        PidScan scan = scanFrame(PidScan.HOLDING, 51001);
+        for (long time = 0; time <= 4000; time += 1000) {
+            engine.acceptPids("self", time, scanned(auto, time, null, scan, -3, -1));
+        }
+        Engine.Snapshot confirmed = engine.snapshot(4000);
+        PidWindow.Hit frozen = confirmed.findings.get(0).sample.process;
+        check(confirmed.triggers == 1 && frozen.source == PidWindow.Source.RANGE
+                && frozen.uid == -1 && frozen.count == 5 && frozen.last - frozen.first == 4000,
+                "automatically discovered unknown UID passes unchanged five sample threshold");
+        engine.acceptPids("self", 5000, scanned(auto, 5000, null, scan, -3, -1));
+        check(engine.snapshot(5000).triggers == 1 && engine.snapshot(5000).samples.get(113).count == 6,
+                "existing continuous confirmation is retained, not copied native freeze behavior");
+        engine.selectPid("self", 51);
+        engine.acceptPids("self", 6000, scanned(new PidWindow(51), 6000, null, scan, 0, 0));
+        check(frozen.source == PidWindow.Source.RANGE && frozen.uid == -1 && confirmed.pid.scan == scan,
+                "switching target cannot rewrite automatic discovery history");
+        String text = report(confirmed);
+        check(!text.contains("51001") && !text.contains("10281") && !text.contains("pidfd/kill="),
+                "range discovery does not leak identity or raw pair in summary export");
+    }
+
+    private static final class ScanBackend implements PidScanner.Backend {
+        int starts, stops, reads, releases;
+        long active;
+        boolean failStart;
+        @Override public long start() { starts++; return active = failStart ? 0 : starts; }
+        @Override public long[] snapshot(long handle) {
+            if (handle != active || handle == 0) throw new AssertionError("stale scanner handle");
+            reads++;
+            return new long[]{1, PidScan.HOLDING, 65536, 52, 0, 51, 0, 51};
+        }
+        @Override public void release(long handle, int pid) {
+            if (handle != active || handle == 0 || pid != 51) throw new AssertionError("invalid release");
+            releases++;
+        }
+        @Override public void stop(long handle) {
+            if (handle != active || handle == 0) throw new AssertionError("duplicate scanner stop");
+            stops++;
+            active = 0;
+        }
+    }
+
+    private void pidScannerLifecycle() {
+        ScanBackend backend = new ScanBackend();
+        PidScanner scanner = new PidScanner(backend);
+        PidWindow first = new PidWindow(0), manual = new PidWindow(51), second = new PidWindow(0);
+        check(scanner.read(first) == null && backend.starts == 0, "unselected window cannot start native work");
+        scanner.select(first);
+        check(scanner.accepts(first) && scanner.read(first).candidate == 51 && backend.starts == 1,
+                "first automatic read lazily starts native discovery");
+        scanner.select(first);
+        scanner.read(first);
+        scanner.release(first, 51);
+        check(backend.starts == 1 && backend.reads == 2 && backend.releases == 1, "same window reuses handle");
+        scanner.select(manual);
+        scanner.release(first, 51);
+        check(backend.stops == 1 && scanner.read(manual) == null && scanner.read(first) == null
+                && backend.releases == 1, "manual selection closes scanner and rejects late old work");
+        scanner.select(second);
+        check(scanner.read(first) == null && scanner.read(second).candidate == 51 && backend.starts == 2,
+                "AUTO manual AUTO rejects the first AUTO identity");
+        scanner.close();
+        scanner.close();
+        scanner.select(first);
+        check(backend.stops == 2 && scanner.read(first) == null && scanner.read(second) == null
+                && !scanner.accepts(second) && backend.starts == 2, "closed scanner never reopens");
+        ScanBackend unavailable = new ScanBackend();
+        unavailable.failStart = true;
+        try (PidScanner retry = new PidScanner(unavailable)) {
+            retry.select(first);
+            check(!retry.read(first).healthy() && unavailable.reads == 0, "start failure is not an empty success");
+            unavailable.failStart = false;
+            check(retry.read(first).healthy() && unavailable.starts == 2, "later read can retry failed allocation");
+        }
+        check(unavailable.stops == 1, "successful retried handle is released once");
+    }
+
+    private void pidCollectorLifecycle() {
+        AtomicLong selections = new AtomicLong(), closes = new AtomicLong();
+        Session.Collector collector = new Session.Collector() {
+            @Override public InputWindow input() { return null; }
+            @Override public Map<Integer, Engine.Reading> collect(long now) { return Collections.emptyMap(); }
+            @Override public long nextDelay(long now) { return 60000; }
+            @Override public void selectPid(PidWindow window) { selections.incrementAndGet(); }
+            @Override public void close() { closes.incrementAndGet(); }
+        };
+        Session session = new Session(book, "self", () -> 0L);
+        long token = session.prepareStart();
+        session.start(token, collector, () -> { throw new AssertionError("unexpected close failure"); });
+        try {
+            long started = selections.get();
+            check(started == 1 && session.selectPid(token, 51) && selections.get() == started + 1,
+                    "start and actual target change notify the native lifecycle owner");
+            check(session.selectPid(token, 51) && !session.selectPid(token, -1)
+                    && !session.selectPid(token - 1, 52) && selections.get() == started + 1,
+                    "same target and rejected selections cannot reset native discovery");
+            check(session.selectPid(token, 0) && selections.get() == started + 2, "restore automatic notifies collector");
+        } finally { session.stop(token); }
+        session.stop(token);
+        check(closes.get() == 1 && !session.selectPid(token, 51), "session stop closes collector exactly once");
+    }
+
+    private static PidWindow.Frame pidFrame(PidWindow window, long now, Map<Integer, Integer> visible, int... pair) {
+        return window.collect(now, PID_ORIGIN.pid, 43, visible,
+                pid -> pid == PID_ORIGIN.pid ? new int[]{0, 0} : pair, () -> PID_ORIGIN);
+    }
+
+    private void pidReplay() throws IOException {
+        PidWindow window = new PidWindow(10428);
+        Engine engine = new Engine(book);
+        for (long t : new long[]{17000, 18001, 19002, 20003, 21004}) {
+            check(window.due(t) && !window.due(t + 999), "once per second, no catch-up");
+            engine.acceptPids("self", t, pidFrame(window, t, Collections.emptyMap(), -3, -1));
+            MonitorState state = new MonitorState(Session.Mode.ACTIVE, engine.snapshot(t), t);
+            if (t < 21004) check(state.verdict == MonitorState.Verdict.PENDING && state.snapshot.triggers == 0,
+                    "no alert before fifth confirmation");
+        }
+        Engine.Snapshot frozen = engine.snapshot(21004);
+        MonitorState state = new MonitorState(Session.Mode.ACTIVE, frozen, 21004);
+        check(state.verdict == MonitorState.Verdict.ALERT && frozen.triggers == 1 && frozen.valid == 1
+                && frozen.seconds[29] == Engine.EVENT, "confirmed PID alert");
+        Engine.Sample fact = frozen.findings.get(0).sample;
+        check(fact.rule.number == 113 && fact.process.pid == 10428 && fact.process.uid == -1
+                && fact.process.open == -3 && fact.process.exists == -1 && fact.value.origin == PID_ORIGIN
+                && fact.value.origin.uid == 10281 && fact.count == 5 && fact.confirmationMs() == 4004,
+                "target and collector are distinct in frozen evidence");
+        engine.acceptPids("self", 22005, pidFrame(window, 22005, Collections.emptyMap(), -3, -1));
+        feed(engine, 22006, 112, CLEAR);
+        check(engine.snapshot(22006).triggers == 1 && engine.snapshot(22006).findings.get(0).sample == fact,
+                "one event for uninterrupted conflict, no scalar replay");
+        String exported = report(frozen);
+        check(exported.contains("113\tRED\t21004\t21004\t1\t21004\t") && !exported.contains("10428")
+                && !exported.contains("10281"), "report omits identities");
+        engine.acceptPids("self", 23005, pidFrame(window, 23005, Collections.emptyMap(), -3, -3));
+        for (long t = 24005; t <= 28005; t += 1000) {
+            engine.acceptPids("self", t, pidFrame(window, t, Collections.emptyMap(), -3, 0));
+        }
+        check(engine.snapshot(28005).findings.get(0).times == 2 && frozen.triggers == 1 && fact.count == 5,
+                "new episode increments once without rewriting prior snapshots");
+    }
+
+    private void pidControls() {
+        PidWindow window = new PidWindow(10428);
+        Map<Integer, Integer> none = Collections.emptyMap();
+        check(pidFrame(window, 0, none, 0, -1).status.state == Engine.State.CLEAR, "EPERM alone is not a conflict");
+        check(pidFrame(window, 0, none, 0, 0).status.state == Engine.State.CLEAR, "both interfaces agree");
+        int[][] bad = {null, {-3}, {-38, 0}, {-3, -3}, {0, -3}, {-1, -1}, {-3, -13}};
+        String[] reasons = {"UNSUPPORTED", "UNSUPPORTED", "UNSUPPORTED", "PID_GONE", "PID_CHANGED", "ACCESS", "ACCESS"};
+        for (int i = 0; i < bad.length; i++) {
+            PidWindow.Frame frame = pidFrame(window, 1000, none, bad[i]);
+            check(frame.hits.isEmpty() && frame.status.state == Engine.State.UNAVAILABLE
+                    && frame.status.detail.equals(reasons[i]), "unavailable PID reading " + i);
+        }
+        for (int pid : new int[]{42, 43}) {
+            check(pidFrame(new PidWindow(pid), 0, none, -3, -1).status.detail.equals("PID_SELF"), "exclude self");
+        }
+        PidWindow auto = new PidWindow(PidWindow.AUTO);
+        check(auto.collect(0, 42, 43, none, p -> new int[]{-3, -1}, () -> PID_ORIGIN).status.detail
+                .equals("PID_CONTROL"), "positive control must pass");
+        check(auto.collect(0, 42, 43, none, p -> null, () -> PID_ORIGIN).status.detail
+                .equals("UNSUPPORTED"), "missing pidfd");
+        Map<Integer, Integer> visible = new LinkedHashMap<>();
+        for (int pid : new int[]{0, -1, 42, 43, 4194305}) visible.put(pid, 10281);
+        Engine engine = new Engine(book);
+        engine.acceptPids("self", 6000, pidFrame(auto, 6000, visible, -3, -1));
+        MonitorState state = new MonitorState(Session.Mode.ACTIVE, engine.snapshot(6000), 6000);
+        check(state.valid == 0 && state.limited == 1 && state.verdict == MonitorState.Verdict.INSUFFICIENT
+                && state.snapshot.samples.get(113).value.detail.equals("PID_NONE"), "no eligible targets is not clear");
+        visible.put(51, 10101);
+        visible.put(52, 10102);
+        check(auto.collect(7000, 42, 43, visible, p -> p == 51 ? new int[]{-13, 0} : new int[]{0, 0},
+                () -> PID_ORIGIN).status.detail.equals("PARTIAL"), "partial access is not clear");
+    }
+
+    private void pidContinuity() {
+        Map<Integer, Integer> visible = new LinkedHashMap<>();
+        visible.put(51, 10101);
+        visible.put(52, 10102);
+        PidWindow window = new PidWindow(PidWindow.AUTO);
+        Engine engine = new Engine(book);
+        for (long t : new long[]{0, 1000, 2000, 3000, 3999}) {
+            engine.acceptPids("self", t, pidFrame(window, t, visible, -3, 0));
+        }
+        check(engine.snapshot(3999).samples.get(113).count == 5 && engine.snapshot(3999).triggers == 0,
+                "five readings spanning 3999 ms insufficient");
+        engine.acceptPids("self", 5000, pidFrame(window, 5000, visible, -3, 0));
+        Engine.Snapshot two = engine.snapshot(5000);
+        check(two.triggers == 2 && two.findings.size() == 2 && two.valid == 1
+                && two.findings.get(0).sample.process.pid != two.findings.get(1).sample.process.pid,
+                "concurrent targets independent, one coverage slot");
+        visible.put(51, 10103);
+        PidWindow.Frame changed = pidFrame(window, 6000, visible, -3, 0);
+        check(changed.hits.get(0).count == 1 && changed.hits.get(1).count == 7, "UID change splits only that PID");
+        check(pidFrame(window, 8501, visible, -3, 0).hits.get(1).count == 1, "long gap splits streak");
+        pidFrame(window, 9501, Collections.emptyMap(), -3, 0);
+        check(pidFrame(window, 10501, visible, -3, 0).hits.get(0).count == 1, "absent from view");
+        pidFrame(window, 11501, visible, -13, 0);
+        check(pidFrame(window, 12501, visible, -3, 0).hits.get(0).count == 1, "access lost");
+        PidWindow fixed = new PidWindow(51);
+        for (long t : new long[]{0, 1500, 3000, 4000}) {
+            check(!pidFrame(fixed, t, visible, -3, -1).hits.get(0).confirmed, "four readings insufficient");
+        }
+    }
+
+    private void pidSession() throws InterruptedException {
+        AtomicLong clock = new AtomicLong();
+        Session session = new Session(book, "self", clock::get);
+        CountDownLatch entered = new CountDownLatch(1), resume = new CountDownLatch(1), done = new CountDownLatch(1);
+        Session.Collector collector = new Session.Collector() {
+            @Override public InputWindow input() { return null; }
+            @Override public Map<Integer, Engine.Reading> collect(long now) { return Collections.emptyMap(); }
+            @Override public PidWindow.Frame collectPids(long now, PidWindow window) {
+                if (now == 0) {
+                    entered.countDown();
+                    try { resume.await(); }
+                    catch (InterruptedException ex) { Thread.currentThread().interrupt(); return null; }
+                }
+                return pidFrame(window, now, Collections.singletonMap(51, 10101), -3, -1);
+            }
+            @Override public long nextDelay(long now) {
+                if (now >= 5005) { done.countDown(); return 60000; }
+                clock.addAndGet(1001);
+                return 1;
+            }
+        };
+        long token = session.prepareStart();
+        session.start(token, collector, done::countDown);
+        try {
+            check(entered.await(3, TimeUnit.SECONDS) && session.selectPid(token, 10428), "switch with read in flight");
+            resume.countDown();
+            check(done.await(3, TimeUnit.SECONDS), "session delivered PID frame");
+            checkPidSelection(session, token);
+            check(session.selectPid(token, 0) && !session.snapshot().samples.containsKey(113)
+                    && session.snapshot().triggers == 1, "switch clears current sample, not evidence");
+        } finally { resume.countDown(); session.stop(token); }
+        check(!session.selectPid(token, 10428) && session.snapshot().triggers == 1, "stop freezes evidence");
+        long next = session.prepareStart();
+        session.start(next, new TestCollector(), () -> {});
+        try {
+            check(!session.selectPid(token, 10428) && session.targetPid() == PidWindow.AUTO
+                    && session.snapshot().findings.isEmpty(), "restart drops old selection and evidence");
+        } finally { session.stop(next); }
+    }
+
+    private void checkPidSelection(Session session, long token) {
+        Engine.Snapshot snap = session.snapshot();
+        check(snap.triggers == 1 && snap.findings.get(0).sample.process.pid == 10428
+                && snap.findings.get(0).sample.confirmationMs() == 4004 && snap.seconds[24] == Engine.UNKNOWN,
+                "old frame discarded and new target confirmed");
+        check(snap.pid.automatic.result == PidCoverage.Result.UNKNOWN && snap.pid.automatic.time < 0,
+                "L03 in-flight old sample must not update the comparison");
+        check(!session.selectPid(token, -1) && !session.selectPid(token, ProcessStatusReport.MAX_PID + 1)
+                && session.targetPid() == 10428 && session.snapshot().samples.get(113).count == 5,
+                "L04 invalid selections leave current progress intact");
+        check(session.selectPid(token, 10428) && session.snapshot().samples.get(113).count == 5,
+                "L11 same target does not reset progress");
+    }
+
+    private void pidSources() {
+        Engine engine = new Engine(book);
+        PidWindow auto = new PidWindow(PidWindow.AUTO);
+        engine.acceptPids("self", 6000, pidFrame(auto, 6000, null, 0, 0));
+        Engine.Snapshot missing = engine.snapshot(6000);
+        check(missing.valid == 0 && missing.pid.candidates == -1 && "PID_LIST".equals(missing.pid.problem),
+                "L01 missing process list has unknown coverage");
+        engine.acceptPids("self", 7000, pidFrame(auto, 7000, Collections.emptyMap(), 0, 0));
+        Engine.Snapshot empty = engine.snapshot(7000);
+        check(empty.valid == 0 && empty.pid.candidates == 0 && !empty.pid.excludedSelf
+                && empty.samples.get(113).value.detail.equals("PID_EMPTY"), "L01 successful empty list");
+        engine.acceptPids("self", 8000, pidFrame(auto, 8000, Collections.singletonMap(42, 10281), 0, 0));
+        Engine.Snapshot self = engine.snapshot(8000);
+        check(self.valid == 0 && self.pid.candidates == 0 && self.pid.excludedSelf && self.triggers == 0
+                && self.samples.get(113).value.detail.equals("PID_NONE"), "L01 collector only is not clear");
+        engine.selectPid("self", 42);
+        check(engine.snapshot(8001).pid.automatic.result == PidCoverage.Result.EXCLUDED, "L05 excluded owner");
+        engine.selectPid("self", 43);
+        check(engine.snapshot(8002).pid.automatic.result == PidCoverage.Result.EXCLUDED, "L05 excluded thread");
+    }
+
+    private void pidComparison() {
+        Engine engine = new Engine(book);
+        PidWindow auto = new PidWindow(PidWindow.AUTO);
+        Map<Integer, Integer> visible = new LinkedHashMap<>();
+        visible.put(51, 10051);
+        engine.acceptPids("self", 15, pidFrame(auto, 15, visible, 0, 0));
+        visible.put(52, 10052);
+        engine.selectPid("self", 52);
+        check(engine.snapshot(20).pid.automatic.result == PidCoverage.Result.NOT_LISTED,
+                "L02 launcher coverage does not imply target coverage");
+        PidWindow manual = new PidWindow(52);
+        for (long t = 1000; t <= 5000; t += 1000) {
+            engine.acceptPids("self", t, pidFrame(manual, t, visible, -3, -1));
+        }
+        Engine.Snapshot manualOnly = engine.snapshot(5000);
+        PidWindow.Hit hit = manualOnly.findings.get(0).sample.process;
+        check(manualOnly.pid.automatic.time == 15 && manualOnly.pid.automatic.result == PidCoverage.Result.NOT_LISTED
+                && manualOnly.pid.time == 5000 && manualOnly.pid.target == 52 && manualOnly.pid.open == -3
+                && manualOnly.pid.exists == -1, "L02 manual confirmation never backfills automatic coverage");
+        check(!hit.automatic && hit.uid == -1 && hit.pid == 52 && hit.owner == 42 && hit.tid == 43,
+                "L05 manual identity is not borrowed from system or collector");
+        engine.selectPid("self", 51);
+        check(engine.snapshot(5001).pid.automatic.result == PidCoverage.Result.CLEAR,
+                "L02 changing manual PID uses the same frozen automatic result");
+        engine.selectPid("self", PidWindow.AUTO);
+        engine.acceptPids("self", 6000, pidFrame(auto, 6000, visible, 0, 0));
+        engine.selectPid("self", 52);
+        PidCoverage.Check now = engine.snapshot(6001).pid.automatic;
+        check(now.time == 6000 && now.result == PidCoverage.Result.CLEAR && manualOnly.pid.automatic.time == 15,
+                "L02 same PID included and effectively reviewed");
+    }
+
+    private void pidFailures() {
+        Engine engine = new Engine(book);
+        PidWindow auto = new PidWindow(PidWindow.AUTO);
+        Map<Integer, Integer> visible = Collections.singletonMap(51, 10051);
+        engine.acceptPids("self", 0, pidFrame(auto, 0, visible, 0, 0));
+        engine.acceptPids("self", 1000, pidFrame(auto, 1000, null, 0, 0));
+        engine.selectPid("self", 51);
+        PidCoverage.Check failed = engine.snapshot(1001).pid.automatic;
+        check(failed.time == 1000 && failed.result == PidCoverage.Result.UNKNOWN && "PID_LIST".equals(failed.reason),
+                "L03 latest failed attempt supersedes an older successful list");
+        engine.acceptPids("self", 2000, pidFrame(new PidWindow(51), 2000, null, 0, 0));
+        check(engine.snapshot(2000).pid.automatic.result == PidCoverage.Result.UNKNOWN,
+                "L03 manual success cannot turn unknown into clear");
+        engine.selectPid("self", PidWindow.AUTO);
+        engine.selectPid("self", 51);
+        PidCoverage.Check pending = engine.snapshot(2001).pid.automatic;
+        check(pending.time < 0 && "PID_NO_AUTO".equals(pending.reason), "L11 restore automatic waits for a new sample");
+        engine.selectPid("self", PidWindow.AUTO);
+        engine.acceptPids("self", 3000, auto.collect(3000, 42, 43, visible, p -> new int[]{-1, 0}, () -> PID_ORIGIN));
+        engine.selectPid("self", 51);
+        PidCoverage.Check rejected = engine.snapshot(3001).pid.automatic;
+        check(rejected.result == PidCoverage.Result.UNKNOWN && "PID_CONTROL".equals(rejected.reason),
+                "L03 failed self-test is unknown, not unlisted");
+        engine.reset();
+        engine.selectPid("self", 51);
+        check(engine.snapshot(0).pid.automatic.time < 0, "L11 new session has no previous automatic coverage");
+    }
+
+    private void pidInputs() {
+        for (String bad : Arrays.asList(null, "", " ", "0", "-1", "1.5", "1e3", "abc", "4194305", "2147483648")) {
+            check(PidWindow.parseTarget(bad) < 0, "L04 invalid PID " + bad);
+        }
+        check(PidWindow.parseTarget(" 1 ") == 1 && PidWindow.parseTarget("4194304") == ProcessStatusReport.MAX_PID,
+                "L04 both bounds accepted");
+    }
+
+    private void pidThresholds() {
+        long[][] times = {{0, 1500, 3000, 4000}, {0, 1000, 2000, 3000, 3999}, {0, 1000, 2000, 3000, 4000}};
+        for (int i = 0; i < times.length; i++) {
+            Engine engine = new Engine(book);
+            PidWindow window = new PidWindow(51);
+            for (long t : times[i]) engine.acceptPids("self", t, pidFrame(window, t, null, -3, 0));
+            PidWindow.Hit hit = engine.snapshot(4000).samples.get(113).process;
+            check(hit.remainingCount() == (i == 0 ? 1 : 0) && hit.remainingMs() == (i == 1 ? 1 : 0),
+                    "L07 show only missing conditions " + i);
+            check(hit.newlyConfirmed == (i == 2) && engine.snapshot(4001).triggers == (i == 2 ? 1 : 0)
+                    && engine.snapshot(4500).samples.get(113).count == times[i].length,
+                    "L07 exact threshold, no progress from refresh " + i);
+        }
+    }
+
+    private void pidBreaks() {
+        PidWindow window = new PidWindow(PidWindow.AUTO);
+        Engine engine = new Engine(book);
+        Map<Integer, Integer> visible = new LinkedHashMap<>();
+        visible.put(51, 10051);
+        engine.acceptPids("self", 0, pidFrame(window, 0, visible, -3, 0));
+        engine.acceptPids("self", 2500, pidFrame(window, 2500, visible, -3, 0));
+        check(engine.snapshot(2500).samples.get(113).count == 2 && engine.snapshot(2500).pid.interruption == null,
+                "L08 exactly 2500 ms is continuous");
+        engine.acceptPids("self", 5001, pidFrame(window, 5001, visible, -3, 0));
+        check(engine.snapshot(5001).samples.get(113).count == 1
+                && "PID_INTERVAL".equals(engine.snapshot(5001).pid.interruption), "L08 2501 ms restarts");
+        visible.put(51, 10052);
+        engine.acceptPids("self", 6001, pidFrame(window, 6001, visible, -3, 0));
+        check("PID_UID".equals(engine.snapshot(6001).pid.interruption)
+                && engine.snapshot(6001).pid.interruptedPid == 51, "L08 UID change");
+        engine.acceptPids("self", 7001, pidFrame(window, 7001, visible, -3, -1));
+        check("PID_RESULT".equals(engine.snapshot(7001).pid.interruption)
+                && engine.snapshot(7001).samples.get(113).count == 1, "L08 existence result changed");
+        engine.acceptPids("self", 8001, pidFrame(window, 8001, Collections.emptyMap(), -3, -1));
+        check("PID_LOST".equals(engine.snapshot(8001).pid.interruption), "L08 candidate removed");
+        engine.acceptPids("self", 9001, pidFrame(window, 9001, visible, -3, -1));
+        engine.acceptPids("self", 10001, pidFrame(window, 10001, visible, -13, 0));
+        check("ACCESS".equals(engine.snapshot(10001).pid.interruption), "L08 access lost");
+        engine.acceptPids("self", 11001, pidFrame(window, 11001, visible, -3, -1));
+        engine.acceptPids("self", 12001, window.unavailable(12001, "PID_CONTROL"));
+        engine.acceptPids("self", 13001, pidFrame(window, 13001, visible, -3, -1));
+        check(engine.snapshot(13001).samples.get(113).count == 1, "L06 control loss interrupts all targets");
+        PidCoverage.View resumed = engine.snapshot(13001).pid;
+        check("PID_CONTROL".equals(resumed.interruption) && resumed.interruptedAt == 12001,
+                "L08 retain time and reason when returning after a missed interruption frame");
+        engine.selectPid("self", 51);
+        check(engine.snapshot(13002).pid.interruption == null, "L11 no break reason from previous window");
+    }
+
+    private void pidPartial() {
+        Engine engine = new Engine(book);
+        PidWindow window = new PidWindow(PidWindow.AUTO);
+        Map<Integer, Integer> visible = new LinkedHashMap<>();
+        for (int pid : new int[]{0, 42, 43, 51, 52, 53, 4194305}) visible.put(pid, 10000 + pid);
+        for (long t = 0; t <= 4000; t += 1000) {
+            PidWindow.Frame frame = window.collect(t, 42, 43, visible, pid -> {
+                if (pid == 53) throw new SecurityException();
+                if (pid == 42) return new int[]{0, 0};
+                if (pid != 51 && pid != 52) throw new AssertionError("ineligible PID read");
+                return new int[]{-3, 0};
+            }, () -> PID_ORIGIN);
+            engine.acceptPids("self", t, frame);
+        }
+        Engine.Snapshot snap = engine.snapshot(4000);
+        MonitorState state = new MonitorState(Session.Mode.ACTIVE, snap, 4000);
+        check(snap.pid.candidates == 3 && snap.pid.valid == 2 && snap.pid.partial() && "ACCESS".equals(snap.pid.problem)
+                && snap.triggers == 2 && snap.findings.size() == 2, "L09 restricted target does not erase others");
+        check(state.groups.size() == 1 && state.limited == 1 && state.valid == 1 && state.waiting(book.checks) == book.checks - 1,
+                "L09 one rule, mixed access, counted once");
+        engine.selectPid("self", 53);
+        PidCoverage.Check denied = engine.snapshot(4001).pid.automatic;
+        check(denied.time == 4000 && denied.result == PidCoverage.Result.UNREADABLE && "ACCESS".equals(denied.reason),
+                "L02 listed but unreadable");
+        engine.selectPid("self", 52);
+        check(engine.snapshot(4002).pid.automatic.result == PidCoverage.Result.CONFIRMED,
+                "L09 non-primary automatic hit also available");
+        engine.acceptPids("self", 5000, pidFrame(new PidWindow(52), 5000, visible, -3, 0));
+        check(engine.snapshot(5000).samples.get(113).count == 1 && engine.snapshot(5000).triggers == 2,
+                "L11 prior automatic progress does not transfer");
+    }
+
+    private void pidMixedCoverage() {
+        Engine engine = new Engine(book);
+        PidWindow auto = new PidWindow(PidWindow.AUTO);
+        Map<Integer, Integer> visible = new LinkedHashMap<>();
+        visible.put(51, 10051);
+        visible.put(52, 10052);
+        visible.put(53, 10053);
+        engine.acceptPids("self", 1000, auto.collect(1000, 42, 43, visible, pid -> {
+            if (pid == 52) return new int[]{-3, -1};
+            if (pid == 53) return new int[]{-3, -3};
+            return new int[]{0, 0};
+        }, () -> PID_ORIGIN));
+        engine.selectPid("self", 51);
+        check(engine.snapshot(1010).pid.automatic.result == PidCoverage.Result.CLEAR,
+                "L02 the consistent target is not the leading conflict");
+        engine.selectPid("self", 52);
+        check(engine.snapshot(1020).pid.automatic.result == PidCoverage.Result.PENDING,
+                "L02 pending result is not a confirmed alert");
+        engine.selectPid("self", 53);
+        PidCoverage.Check gone = engine.snapshot(1030).pid.automatic;
+        check(gone.result == PidCoverage.Result.UNREADABLE && "PID_GONE".equals(gone.reason),
+                "L06 same batch, target exited, not a clear result");
+        engine.selectPid("self", PidWindow.AUTO);
+        PidWindow restored = new PidWindow(PidWindow.AUTO);
+        engine.acceptPids("self", 2000, restored.collect(2000, 42, 43, visible,
+                pid -> pid == 53 ? new int[]{-13, 0} : new int[]{0, 0}, () -> PID_ORIGIN));
+        Engine.Snapshot partial = engine.snapshot(2000);
+        check(partial.pid.partial() && partial.pid.valid == 2 && partial.pid.interruption == null
+                && partial.samples.get(113).value.state == Engine.State.UNAVAILABLE,
+                "L09 partial clear does not imply a clear rule");
+    }
+
+    private void pidHistory() throws IOException {
+        Engine engine = new Engine(book);
+        PidWindow window = new PidWindow(PidWindow.AUTO);
+        Map<Integer, Integer> visible = Collections.singletonMap(351234, 310052);
+        Engine.Origin owner = new Engine.Origin(261201, 353901, "private-context", "private-cap");
+        for (long t = 0; t <= 11000; t += 1000) {
+            final int[] pair = t < 6000 ? new int[]{-3, 0} : t == 6000 ? new int[]{0, 0} : new int[]{-3, -1};
+            PidWindow.Frame frame = window.collect(t, owner.pid, 261202, visible,
+                    pid -> pid == owner.pid ? new int[]{0, 0} : pair, () -> owner);
+            engine.acceptPids("self", t, frame);
+            if (t == 6000) check("PID_AGREE".equals(engine.snapshot(t).pid.interruption), "L10 agreement interrupts");
+        }
+        engine.selectPid("self", 351235);
+        engine.acceptPids("self", 12000, pidFrame(new PidWindow(351235), 12000, null, 0, -1));
+        Engine.Snapshot stopped = engine.snapshot(12000);
+        Engine.Finding event = stopped.findings.get(0);
+        check(stopped.triggers == 2 && event.times == 2 && event.sample.process.exists == -1
+                && event.sample.time == 11000 && event.earlierPid.sample.time == 4000
+                && event.earlierPid.sample.process.exists == 0, "L10 distinct frozen episodes after recovery");
+        PidWindow.Hit original = event.earlierPid.sample.process;
+        check(original.automatic && original.pid == 351234 && original.uid == 310052 && original.owner == 261201
+                && original.tid == 261202 && stopped.pid.target == 351235, "L12 history retains roles and source");
+        String text = report(stopped);
+        for (String secret : Arrays.asList("351234", "351235", "310052", "261201", "261202", "353901",
+                "private-", "pidfd/kill=", "-3/-1", "visible=", "PID=")) {
+            check(!text.contains(secret), "L12 report omits identities, indices and raw observations");
+        }
+    }
 
     private void processReports() {
         String all = HEADER + DOMAIN + PIDFD + CROSS + "END|1|1|1;";

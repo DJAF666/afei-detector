@@ -1,14 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<local.maple.monitor.WatermarkedLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:fitsSystemWindows="true" android:orientation="vertical" android:background="@color/canvas">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:gravity="center_vertical" android:paddingStart="20dp" android:paddingEnd="8dp"
-        android:paddingVertical="4dp" android:orientation="horizontal">
+        android:gravity="center_vertical" android:paddingHorizontal="8dp" android:orientation="horizontal">
+        <Button android:id="@+id/back" style="@style/LinkButton" android:text="@string/back" />
         <TextView style="@style/Heading" android:layout_width="0dp" android:layout_weight="1"
-            android:accessibilityHeading="true" android:text="@string/page_title" />
+            android:gravity="center" android:accessibilityHeading="true" android:text="@string/page_title" />
         <Button android:id="@+id/help" style="@style/LinkButton" android:text="@string/help" />
     </LinearLayout>
-    <LinearLayout android:id="@+id/panes" android:orientation="horizontal"
-        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
-</LinearLayout>
+    <ScrollView android:id="@+id/monitor_scroll" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:clipToPadding="false"
+        android:paddingHorizontal="@dimen/gutter" android:paddingTop="8dp" android:paddingBottom="32dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <include android:id="@+id/overview" layout="@layout/summary" />
+            <include android:id="@+id/results" layout="@layout/results" />
+        </LinearLayout>
+    </ScrollView>
+</local.maple.monitor.WatermarkedLayout>

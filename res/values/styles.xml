@@ -34,6 +34,7 @@
         <item name="android:textStyle">bold</item>
     </style>
     <style name="Readout" parent="Body">
+        <item name="android:gravity">center</item>
         <item name="android:layout_marginTop">4dp</item>
         <item name="android:fontFamily">monospace</item>
         <item name="android:textDirection">ltr</item>
@@ -55,5 +56,29 @@
         <item name="android:textColor">@color/action</item>
         <item name="android:textSize">@dimen/body_size</item>
         <item name="android:textAllCaps">false</item>
+    </style>
+    <style name="Metric">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+    <style name="MetricLabel" parent="Caption">
+        <item name="android:gravity">center</item>
+        <item name="android:layout_marginTop">4dp</item>
+    </style>
+    <style name="ControlButton" parent="@android:style/Widget.Material.Button">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">@dimen/button_height</item>
+        <item name="android:background">@drawable/primary</item>
+        <item name="android:backgroundTint">@null</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:textColor">@color/control_label</item>
+        <item name="android:textSize">@dimen/body_size</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:padding">12dp</item>
     </style>
 </resources>

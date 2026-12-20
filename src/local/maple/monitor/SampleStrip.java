@@ -6,7 +6,7 @@ import android.graphics.Paint;
 import android.util.AttributeSet;
 import android.view.View;
 
-/** 每格对应一个前台秒。没有快照更新时只移入空格，绝不复制上一秒的读数。 */
+/** 每格对应检测中的一秒。没有快照更新时只移入空格，绝不复制上一秒的读数。 */
 public final class SampleStrip extends View {
     private final int[] marks = new int[Engine.SECONDS];
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
