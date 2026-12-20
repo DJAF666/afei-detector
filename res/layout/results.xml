@@ -4,6 +4,10 @@
     android:paddingTop="@dimen/panel_inset">
     <TextView android:id="@+id/evidence_heading" style="@style/Heading" android:accessibilityHeading="true"
         android:text="@string/evidence" android:layout_marginStart="4dp" />
+    <TextView style="@style/Caption" android:layout_marginHorizontal="4dp"
+        android:layout_marginTop="4dp" android:text="@string/attribution_hint" />
+    <Button android:id="@+id/attribution" style="@style/LinkButton" android:layout_width="match_parent"
+        android:text="@string/attribution_title" />
     <TextView android:id="@+id/copy_hint" style="@style/Caption" android:layout_marginTop="4dp"
         android:layout_marginStart="4dp" android:text="@string/copy_hint" android:visibility="gone" />
     <TextView android:id="@+id/empty" style="@style/Body" android:textColor="@color/secondary"

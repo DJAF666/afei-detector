@@ -17,7 +17,9 @@ final class DetectionPrint {
                 .append("检测点总数：").append(book.rules.size()).append('\n')
                 .append("已确认记录：").append(snapshot.findings.size()).append('\n')
                 .append("历史记录不表示当前仍命中；未触发也不表示未接入或受限项正常。\n\n")
-                .append("[检测点与当前结果]\n");
+                .append("[检测归属说明]\n")
+                .append(DetectionAttribution.report(book, snapshot, now))
+                .append("\n[检测点与当前结果]\n");
         for (RuleBook.Rule rule : book.rules.values()) writePoint(out, rule, snapshot, now, reasons);
         writeFindings(out, snapshot, findings);
         return out.toString();

@@ -61,6 +61,7 @@ public final class Regression {
         suite.wallRatios();
         suite.reports();
         suite.assertions += DetectionPrintTest.run(suite.book);
+        suite.assertions += DetectionAttributionTest.run(suite.book);
         suite.assertions += UpdateReleaseTest.run();
         suite.selfCgroup();
         suite.processReports();

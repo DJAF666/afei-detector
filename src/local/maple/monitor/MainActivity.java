@@ -81,6 +81,7 @@ public final class MainActivity extends Activity {
         results.findViewById(R.id.pid_target).setOnClickListener(v -> choosePid());
         results.findViewById(R.id.sources).setOnClickListener(v -> showSources());
         results.findViewById(R.id.inactive).setOnClickListener(v -> showInactive());
+        results.findViewById(R.id.attribution).setOnClickListener(v -> showAttribution());
     }
 
     private void showLoadError(View summary, Button action) {
@@ -156,6 +157,15 @@ public final class MainActivity extends Activity {
     private void showInactive() {
         dialog = new AlertDialog.Builder(this).setTitle(R.string.inactive)
                 .setMessage(evidence.inactiveDetails()).setPositiveButton(android.R.string.ok, null).show();
+    }
+
+    private void showAttribution() {
+        MonitorState state = MonitorState.capture(session);
+        String text = getString(R.string.attribution_snapshot, getString(MonitorPanel.phase(state.mode)),
+                MonitorState.clock(state.now)) + "\n\n"
+                + DetectionAttribution.report(session.book, state.snapshot, state.now);
+        dialog = new AlertDialog.Builder(this).setTitle(R.string.attribution_title)
+                .setMessage(text).setPositiveButton(android.R.string.ok, null).show();
     }
 
     private void inspect(Engine.Finding finding) {

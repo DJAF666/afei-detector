@@ -22,6 +22,9 @@ final class SessionReport {
         boolean measured = snapshot.lastValid >= 0 || !snapshot.findings.isEmpty();
         out.write("findings=" + (measured ? snapshot.findings.size() : "UNKNOWN")
                 + "\ntriggers=" + (measured ? snapshot.triggers : "UNKNOWN") + "\n");
+        out.write("\n[interpretation]\n" + DetectionAttribution.report(book, snapshot, snapshot.time));
+        out.write("\n报告已停止；以下是截至停止时的留存状态，不代表导出后的实时状态。"
+                + "本报告省略原始读数和动态身份标识，不能据此确认辅助的具体进程、SO 或代码位置。\n");
         out.write("\n[findings]\nnumber\tlevel\tfirstMs\tlastMs\ttimes\tevidenceMs\tpeers(number:ms:count)\ttitle\n");
         for (Engine.Finding finding : snapshot.findings) writeFinding(out, finding);
         out.write("\n[samples]\nnumber\tid\tsource\tmode\tstate\tsampleMs\tstreak\tscope\n");

@@ -40,6 +40,9 @@ final class FindingDetails {
 
     CharSequence fields(Engine.Finding record) {
         SpannableStringBuilder out = new SpannableStringBuilder();
+        if (DetectionAttribution.supports(record.sample.rule.number)) {
+            field(out, R.string.attribution_boundary, DetectionAttribution.boundary(record.sample.rule.number));
+        }
         for (Engine.Finding event = record; event != null; event = event.earlierPid) {
             if (record.earlierPid != null) {
                 if (out.length() > 0) out.append("\n\n");

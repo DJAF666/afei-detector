@@ -9,6 +9,10 @@
     <string name="stop">停止检测</string>
     <string name="save_report">保存本轮报告</string>
     <string name="report_intro">%1$s · 本轮报告\n仅记录本机检测结果。时间为检测开始后的毫秒数。未采样、等待、受限和过期均不代表正常。报告不含原始读数。</string>
+    <string name="attribution_title">检测归属说明</string>
+    <string name="attribution_hint">检测信号不等于已确认辅助身份；历史告警与最新采样需分别查看。</string>
+    <string name="attribution_boundary">检测范围与归属限制</string>
+    <string name="attribution_snapshot">%1$s · 本轮 +%2$s 的冻结说明；不会随后续采样改变。</string>
     <string name="picker_unavailable">无法打开文件选择器，请检查系统文件应用。</string>
     <string name="report_lost">本轮记录已清空，未写入报告。请重新检测后再保存。</string>
     <string name="save_failed">报告未能完整保存，请检查剩余空间或换个位置重试。</string>

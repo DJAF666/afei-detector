@@ -203,6 +203,9 @@ final class EvidencePanel {
                 }
                 out.append("\n").append(rule.number == ProcessStatusReport.PIDFD ? pidLabel(state, true)
                         : reading(state.snapshot.samples.get(rule.number), state.now));
+                if (DetectionAttribution.supports(rule.number)) {
+                    out.append("\n").append(DetectionAttribution.point(rule, state.snapshot, state.now));
+                }
             }
         }
         return out;
