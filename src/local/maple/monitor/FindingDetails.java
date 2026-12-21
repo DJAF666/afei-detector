@@ -23,6 +23,7 @@ final class FindingDetails {
     String requirement(RuleBook.Rule rule) {
         if (rule.number == GpuWindows.SF) return context.getString(R.string.sf_window_rule);
         if (rule.number == GpuWindows.GPU) return context.getString(R.string.gpu_window_rule);
+        if (rule.number == CrossScan.RULE) return context.getString(R.string.cross_window_rule);
         if (rule.number == ProcessStatusReport.PIDFD) {
             return context.getString(R.string.pid_window_rule, rule.rounds, ProcessStatusReport.MIN_SPAN_MS / 1000);
         }
@@ -57,6 +58,7 @@ final class FindingDetails {
         Engine.Sample sample = record.sample;
         Engine.Origin origin = sample.value.origin;
         if (sample.process != null) appendTarget(out, sample.process);
+        if (sample.cross != null) appendCross(out, sample.cross);
         if (origin != null) {
             field(out, R.string.field_pid, Integer.toString(origin.pid));
             field(out, R.string.field_uid, Integer.toString(origin.uid));
@@ -69,14 +71,16 @@ final class FindingDetails {
         }
         field(out, R.string.field_source, sample.rule.source);
         field(out, R.string.field_point, context.getString(R.string.point_id, sample.rule.number, sample.rule.id));
-        field(out, R.string.field_scope, sample.process == null ? sample.rule.scope : context.getString(R.string.pid_feature));
+        String scope = sample.cross != null ? context.getString(R.string.cross_feature)
+                : sample.process == null ? sample.rule.scope : context.getString(R.string.pid_feature);
+        field(out, R.string.field_scope, scope);
         field(out, R.string.field_requirement, requirement(sample.rule));
         field(out, sample.rule.graphics() ? R.string.gpu_windows : R.string.field_count, Integer.toString(sample.count));
         field(out, R.string.field_elapsed, context.getString(R.string.elapsed_ms, sample.confirmationMs()));
         String time = MonitorState.clock(sample.time);
-        field(out, R.string.field_time, sample.process == null ? time
+        field(out, R.string.field_time, sample.process == null && sample.cross == null ? time
                 : context.getString(R.string.pid_clock, time, sample.time % 1000));
-        if (sample.process == null) field(out, R.string.field_value, sample.value.detail);
+        if (sample.process == null && sample.cross == null) field(out, R.string.field_value, sample.value.detail);
         for (Engine.Sample peer : record.corroboration) {
             field(out, R.string.field_peer, context.getString(R.string.peer_detail,
                     peer.rule.title, peer.rule.source, MonitorState.clock(peer.time), peer.value.detail));
@@ -90,6 +94,17 @@ final class FindingDetails {
                 : Integer.toString(hit.uid));
         field(out, R.string.field_pid_pair, context.getString(R.string.pid_pair, hit.open, hit.exists));
         field(out, R.string.pid_tid, Integer.toString(hit.tid));
+    }
+
+    private void appendCross(SpannableStringBuilder out, CrossScan.Hit hit) {
+        field(out, R.string.pid_origin, context.getString(R.string.pid_origin_range));
+        field(out, R.string.pid_hint, Integer.toString(hit.pid));
+        field(out, R.string.pid_uid, context.getString(R.string.pid_uid_unknown));
+        field(out, R.string.pid_tid, Integer.toString(hit.tid));
+        field(out, R.string.cross_rechecks, "3");
+        field(out, R.string.cross_interfaces, context.getString(R.string.cross_interface_order));
+        field(out, R.string.cross_returns, hit.matrix());
+        field(out, R.string.cross_scope, context.getString(R.string.cross_scope_limit));
     }
 
     String pidSource(PidWindow.Source source) {

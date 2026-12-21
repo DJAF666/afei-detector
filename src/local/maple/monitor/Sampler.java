@@ -24,8 +24,17 @@ final class Sampler implements Session.Collector {
     private final Map<String, Long> due = new HashMap<>();
     private final ClockWindows clocks = new ClockWindows();
     private final GpuWindows graphics = new GpuWindows();
+    // 空闲时由本轮持有；读取时句柄只在图形线程栈上，停止检测不等待整个窗口。
+    private long idleGraphics;
+    private boolean graphicsClosed;
     private final Timing calls = new Timing(50_000L);
     private final InputWindow input = new InputWindow();
+    private long crossDue;
+    private final CrossScanner crossScanner = new CrossScanner(new CrossScanner.Backend() {
+        @Override public long start() { return NativeRead.crossScanStart(); }
+        @Override public long[] snapshot(long handle) { return NativeRead.crossScanSnapshot(handle); }
+        @Override public void stop(long handle) { NativeRead.crossScanStop(handle); }
+    });
     private final PidScanner scanner = new PidScanner(new PidScanner.Backend() {
         @Override public long start() { return NativeRead.pidScanStart(); }
         @Override public long[] snapshot(long handle) { return NativeRead.pidScanSnapshot(handle); }
@@ -43,12 +52,26 @@ final class Sampler implements Session.Collector {
     @Override
     public GpuWindows.Frame collectGraphics() {
         if (!NativeRead.READY) return graphics.unavailable("NO_NATIVE");
+        long handle;
+        synchronized (graphics) {
+            if (graphicsClosed) return null;
+            handle = idleGraphics;
+            idleGraphics = 0;
+        }
         try {
-            return graphics.decode(NativeRead.graphicsWindow());
+            if (handle == 0) handle = NativeRead.graphicsStart();
+            if (handle == 0) return graphics.unavailable("GPU_FORMAT");
+            long[] frame = NativeRead.graphicsWindow(handle);
+            return graphics.decode(frame, SystemClock.elapsedRealtimeNanos());
         } catch (LinkageError missing) {
             return graphics.unavailable("NO_NATIVE");
         } catch (SecurityException denied) {
             return graphics.unavailable("ACCESS");
+        } finally {
+            synchronized (graphics) {
+                if (!graphicsClosed) idleGraphics = handle;
+                else if (handle != 0) NativeRead.graphicsStop(handle);
+            }
         }
     }
 
@@ -73,7 +96,30 @@ final class Sampler implements Session.Collector {
     }
 
     @Override public synchronized void selectPid(PidWindow window) { scanner.select(window); }
-    @Override public synchronized void close() { scanner.close(); }
+    @Override public synchronized void close() {
+        synchronized (graphics) {
+            graphicsClosed = true;
+            if (idleGraphics != 0) NativeRead.graphicsStop(idleGraphics);
+            idleGraphics = 0;
+        }
+        scanner.close();
+        crossScanner.close();
+    }
+
+    @Override public synchronized CrossScan collectCross(long now) {
+        if (now < crossDue) return null;
+        crossDue = now + CrossScan.INTERVAL_MS;
+        if (!NativeRead.READY) return CrossScan.unavailable("NO_NATIVE");
+        try {
+            long[] values = crossScanner.read();
+            Engine.Origin origin = new LocalFiles().origin();
+            return CrossScan.decode(values, SystemClock.elapsedRealtime(), origin);
+        } catch (LinkageError missing) {
+            return CrossScan.unavailable("NO_NATIVE");
+        } catch (SecurityException denied) {
+            return CrossScan.unavailable("ACCESS");
+        }
+    }
 
     private void releaseFinished(PidWindow window, PidScan scan, PidWindow.Frame frame) {
         if (scan == null || scan.candidate == 0) return;

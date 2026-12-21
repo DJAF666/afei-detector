@@ -35,7 +35,7 @@ final class PidScan {
         if (frame[1] < SCANNING || frame[1] > READ_FAILED) return new PidScan();
         if (frame[2] < MIN_LIMIT || frame[2] > MAX_LIMIT) return new PidScan();
         if (frame[3] < 1 || frame[3] > frame[2]) return new PidScan();
-        if (frame[4] < 0 || frame[4] > 3 || frame[5] < 0
+        if (frame[4] < 0 || frame[4] > Integer.MAX_VALUE || frame[5] < 0
                 || frame[6] < 0 || frame[6] > MAX_COOLDOWN_MS) return new PidScan();
         boolean candidateValid = frame[1] == HOLDING
                 ? frame[7] >= 1 && frame[7] <= frame[2] : frame[7] == 0;

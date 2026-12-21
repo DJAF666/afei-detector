@@ -64,6 +64,8 @@ final class Engine {
     private static final class Track {
         final Map<Integer, Sample> latest = new LinkedHashMap<>();
         final Map<Integer, Long> reported = new HashMap<>();
+        final Map<Integer, Long> crossEpisodes = new HashMap<>();
+        long crossAcceptedAt = -1;
         PidCoverage latestAuto;
         PidCoverage.View pidReview;
     }
@@ -73,6 +75,7 @@ final class Engine {
         final Reading value;
         final int count, slot;
         final PidWindow.Hit process;
+        final CrossScan.Hit cross;
         final long time, gap, streakStart;
         Sample(RuleBook.Rule rule, Reading value, Sample prior, long time, long gap) {
             this.rule = rule;
@@ -81,6 +84,7 @@ final class Engine {
             this.gap = gap;
             slot = 0;
             process = null;
+            cross = null;
             boolean hit = value.state == State.OBSERVED && !rule.mode.equals("inventory");
             boolean continuous = hit && prior != null && prior.count > 0 && prior.fresh(time)
                     && prior.value.discriminator.equals(value.discriminator);
@@ -95,11 +99,13 @@ final class Engine {
             streakStart = Math.max(0, now - hit.spanMs);
             slot = hit.slot;
             process = null;
+            cross = null;
             value = Reading.of(true, hit.detail, Integer.toString(slot));
         }
         Sample(RuleBook.Rule rule, PidWindow.Hit hit, Origin origin) {
             this.rule = rule;
             process = hit;
+            cross = null;
             time = hit.last;
             count = hit.count;
             gap = PidWindow.MAX_GAP_MS;
@@ -107,6 +113,18 @@ final class Engine {
             slot = 0;
             value = Reading.of(true, "PID=" + hit.pid + ", pidfd/kill=" + hit.open + "/" + hit.exists,
                     hit.pid + ":" + hit.uid).withOrigin(origin);
+        }
+        Sample(RuleBook.Rule rule, CrossScan.Hit hit, CrossScan scan, long now) {
+            this.rule = rule;
+            process = null;
+            cross = hit;
+            time = now - (scan.receivedAt - hit.last);
+            count = 4;
+            gap = CrossScan.MAX_REPORT_AGE_MS;
+            streakStart = time - hit.spanMs();
+            slot = 0;
+            value = Reading.of(true, "PID=" + hit.pid + ", sched_getattr / kill(0) / CPU clock_gettime / sched_getattr\n"
+                    + hit.matrix(), Integer.toString(hit.pid)).withOrigin(scan.origin);
         }
         long confirmationMs() { return time - streakStart; }
         boolean fresh(long now) { return now >= time && now - time <= gap; }
@@ -130,7 +148,7 @@ final class Engine {
             boolean keepStronger = prior != null && prior.grade > next.rule.grade;
             this.sample = keepStronger ? prior.sample : next;
             // 同一号码中断后再确认要累计次数，同时保留上一次事件的原始证据。
-            this.earlierPid = next.process == null ? null : prior;
+            this.earlierPid = next.process == null && next.cross == null ? null : prior;
             this.corroboration = keepStronger ? prior.corroboration : peers;
             List<Integer> ids = new ArrayList<>(corroboration.size());
             for (Sample peer : corroboration) ids.add(peer.rule.number);
@@ -214,6 +232,7 @@ final class Engine {
     /** 一个窗口可同时包含多个槽的结果。覆盖统计每项只占一格，记录则必须逐槽提交。 */
     void acceptGraphics(String subject, long now, GpuWindows.Frame frame) {
         if (now < 0 || subject == null || subject.isEmpty()) throw new IllegalArgumentException("Invalid observation");
+        if (frame == GpuWindows.SKIPPED) return;
         Track track = tracks.computeIfAbsent(subject, ignored -> new Track());
         Sample previous = track.latest.get(GpuWindows.SF);
         if (previous != null && now <= previous.time) return;
@@ -264,6 +283,35 @@ final class Engine {
             if (hit.newlyConfirmed && record(subject, sample, Collections.emptyList())) mark = EVENT;
         }
         if (latest == null) latest = new Sample(rule, frame.status, null, now, PidWindow.MAX_GAP_MS);
+        track.latest.put(rule.number, latest);
+        if (!latest.value.valid()) return;
+        lastValid = Math.max(lastValid, now);
+        remember(now, mark);
+    }
+
+    /** 同一 PID 的持续 episode 只记录一次；滚动四组读数只更新实时样本。 */
+    void acceptCross(String subject, long now, CrossScan scan) {
+        if (now < 0 || subject == null || subject.isEmpty()) throw new IllegalArgumentException("Invalid observation");
+        RuleBook.Rule rule = book.rules.get(CrossScan.RULE);
+        if (!rule.enabled()) return;
+        Track track = tracks.computeIfAbsent(subject, ignored -> new Track());
+        if (now <= track.crossAcceptedAt) return;
+        track.crossAcceptedAt = now;
+        boolean outsideSession = false;
+        for (CrossScan.Hit hit : scan.hits) {
+            outsideSession |= scan.receivedAt - hit.episode > now;
+        }
+        if (outsideSession) scan = CrossScan.unavailable("CROSS_STALE");
+        Sample latest = new Sample(rule, scan.status, null, now, CrossScan.MAX_REPORT_AGE_MS);
+        int mark = VALID;
+        for (CrossScan.Hit hit : scan.hits) {
+            Sample sample = new Sample(rule, hit, scan, now);
+            if (latest.cross == null || sample.time > latest.time) latest = sample;
+            Long episode = track.crossEpisodes.get(hit.pid);
+            if (episode != null && hit.episode <= episode) continue;
+            track.crossEpisodes.put(hit.pid, hit.episode);
+            if (record(subject, sample, Collections.emptyList())) mark = EVENT;
+        }
         track.latest.put(rule.number, latest);
         if (!latest.value.valid()) return;
         lastValid = Math.max(lastValid, now);

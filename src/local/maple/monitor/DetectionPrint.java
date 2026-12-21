@@ -61,6 +61,7 @@ final class DetectionPrint {
 
     private static boolean confirmed(Engine.Snapshot snapshot, Engine.Sample sample) {
         if (sample.process != null) return sample.process.confirmed;
+        if (sample.cross != null) return true;
         // 同源记录可能保留另一检测点的较强证据；找不到同一对象不能证明尚未确认。
         for (Engine.Finding finding : snapshot.findings) {
             if (finding.sample == sample) return true;

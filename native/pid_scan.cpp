@@ -159,7 +159,8 @@ bool pause(Worker& worker) {
         worker.scan.candidate = 0;
         return false;
     }
-    until.tv_nsec += worker.scan.status == Scanning ? 2'000'000 : kNanosPerSecond;
+    // Continuous discovery yields between bounded batches instead of sleeping for whole rounds.
+    until.tv_nsec += worker.scan.status == Scanning ? kBatchPauseNs : kNanosPerSecond;
     until.tv_sec += until.tv_nsec / kNanosPerSecond;
     until.tv_nsec %= kNanosPerSecond;
     const int result = pthread_cond_timedwait(&worker.wake, &worker.mutex, &until);
@@ -279,7 +280,7 @@ Java_local_maple_monitor_NativeRead_pidScanSnapshot(JNIEnv* env, jclass, jlong h
         values[3] = scan.cursor;
         values[4] = scan.rounds;
         values[5] = visited;
-        values[6] = pid_scan::cooldownRemaining(scan, now / pid_scan::kNanosPerMilli);
+        values[6] = 0;  // Retain the version-1 cooldown field without emitting a discovery gap.
         values[7] = scan.candidate;
     }
     jlongArray result = env->NewLongArray(8);

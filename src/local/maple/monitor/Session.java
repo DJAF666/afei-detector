@@ -15,6 +15,7 @@ final class Session {
         /** 与 collect 并行；没有独立的图形来源时返回 null。 */
         default GpuWindows.Frame collectGraphics() throws InterruptedException { return null; }
         default PidWindow.Frame collectPids(long now, PidWindow window) { return null; }
+        default CrossScan collectCross(long now) { return null; }
         default void selectPid(PidWindow window) { }
         default void close() { }
         long nextDelay(long now);
@@ -132,6 +133,7 @@ final class Session {
             }
             long sampledAt = age();
             PidWindow.Frame process = watch.due(sampledAt) ? collector.collectPids(sampledAt, watch) : null;
+            CrossScan cross = collector.collectCross(age());
             synchronized (this) {
                 if (token != epoch || mode != Mode.ACTIVE) return;
                 long now = age();
@@ -141,6 +143,7 @@ final class Session {
                     if (now - sampledAt > PidWindow.MAX_GAP_MS) process = watch.unavailable(sampledAt, "PID_GAP");
                     engine.acceptPids(subject, sampledAt, process);
                 }
+                if (cross != null) acceptCross(cross, now);
                 snapshot = engine.snapshot(now);
                 schedule(token, collector, collector.nextDelay(now));
             }
@@ -150,6 +153,21 @@ final class Session {
         } catch (RuntimeException failure) {
             fail(token);
         }
+    }
+
+    // Session 和 native 都用开机时钟；不能把元数据读取或锁等待后的时刻当成原始接收时刻。
+    private void acceptCross(CrossScan scan, long now) {
+        if (scan.at <= 0) {
+            engine.acceptCross(subject, now, scan);
+            return;
+        }
+        long committedAt = clock.getAsLong();
+        if (scan.at < started || scan.receivedAt < started || committedAt < scan.receivedAt
+                || committedAt < scan.at || committedAt - scan.at > CrossScan.MAX_REPORT_AGE_MS) {
+            engine.acceptCross(subject, now, CrossScan.unavailable("CROSS_STALE"));
+            return;
+        }
+        engine.acceptCross(subject, scan.receivedAt - started, scan);
     }
 
     private void fail(long token) {

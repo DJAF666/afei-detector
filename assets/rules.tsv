@@ -112,5 +112,5 @@ number	id	title	source	period_ms	family	rounds	grade	requires_pair	mode	scope_zh
 111	gpu_baseline_gpu_render	检测到GPU进程异常渲染特征	native_gpu	100	x	3	YELLOW	0	local	排除自身后，核对同一 KGSL 槽的完成速率中位数；排除本窗 SF 特征，不确认进程身份	068a	100
 112	realtime_process_root_domain	检测到进程Root权限域特征	process_status	200	a	1	RED	0	local	仅核对本应用 UID、GID、SELinux 域与能力位，不读取其他进程	069a	200
 113	realtime_pidfd_kill_conflict	检测到PID存在性接口矛盾（侧信道）	process_status	200	a	5	RED	0	local	合并系统列表与有界 native PID 数值发现，排除自身；约每秒独立复核，不发送实际信号	06a6	200
-114	realtime_pid_status_crosscheck	检测到PID跨系统调用状态异常（侧信道）	process_status	200	a	1	RED	0	window	仅离线核验进程跨接口状态的初始读数和三次复核	06b2	200
+114	realtime_pid_status_crosscheck	检测到PID跨系统调用状态异常（侧信道）	process_status	200	a	1	RED	0	local	有界数值发现并排除采集进程与线程；初次及三次跨调用复核，按目标独立记录；不代表全设备覆盖	06b2	200
 115	realtime_sf_cpu_parasitism	检测到异常进程寄生SF！（实验性）	sf_cpu	250	a	8	RED	0	window	仅离线核验已规范化的 SF 与自身 CPU 增量窗口，无原生计时采集	06c0	250

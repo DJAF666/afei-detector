@@ -1,14 +1,16 @@
 #ifndef MAPLE_PID_SCAN_H
 #define MAPLE_PID_SCAN_H
 
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 
 namespace pid_scan {
 constexpr int kDefaultLimit = 65'536, kMaximumLimit = 262'144, kMaximumPid = 4'194'304;
 constexpr unsigned kBatchSize = 64;
-constexpr int64_t kBatchBudgetNs = 299'001, kCooldownMs = 300'000;
+constexpr int64_t kBatchBudgetNs = 299'001, kBatchPauseNs = 10'000'000;
 
+// Value 2 remains reserved for older version-1 snapshots; new scans do not enter Cooling.
 enum Status { Scanning = 0, Holding = 1, Cooling = 2, Unsupported = 3, ControlFailed = 4, ReadError = 5 };
 
 struct Probe {
@@ -19,7 +21,6 @@ struct Probe {
 struct ScanState {
     int limit, cursor, rounds, candidate;
     uint64_t visited;
-    int64_t cooldownUntilMs;
     Status status;
 };
 
@@ -29,7 +30,7 @@ inline int boundedLimit(int value) {
 }
 
 inline ScanState initialState(int limit = kDefaultLimit) {
-    return {boundedLimit(limit), 1, 0, 0, 0, 0, Scanning};
+    return {boundedLimit(limit), 1, 0, 0, 0, Scanning};
 }
 
 inline bool trailingSpace(char value) {
@@ -55,22 +56,13 @@ inline int parseLimit(const char* text, size_t length, bool& valid) {
 
 inline bool ready(ScanState& state, int64_t nowMs) {
     if (state.status >= Unsupported) return false;
-    if (nowMs < 0 || nowMs > INT64_MAX - kCooldownMs) {
+    if (nowMs < 0) {
         state.status = ReadError;
         return false;
     }
     if (state.candidate > 0) {
         state.status = Holding;
         return false;
-    }
-    if (state.rounds >= 3) {
-        if (state.cooldownUntilMs == 0) state.cooldownUntilMs = nowMs + kCooldownMs;
-        if (nowMs < state.cooldownUntilMs) {
-            state.status = Cooling;
-            return false;
-        }
-        state.rounds = 0;
-        state.cooldownUntilMs = 0;
     }
     state.status = Scanning;
     return true;
@@ -79,7 +71,7 @@ inline bool ready(ScanState& state, int64_t nowMs) {
 inline int nextPid(ScanState& state) {
     const int pid = state.cursor;
     state.cursor = pid >= state.limit ? 1 : pid + 1;
-    if (pid >= state.limit) ++state.rounds;
+    if (pid >= state.limit && state.rounds < INT_MAX) ++state.rounds;
     if (state.visited != UINT64_MAX) ++state.visited;
     return pid;
 }
@@ -115,11 +107,6 @@ inline bool release(ScanState& state, int pid) {
     state.candidate = 0;
     if (state.status == Holding) state.status = Scanning;
     return true;
-}
-
-inline int64_t cooldownRemaining(const ScanState& state, int64_t nowMs) {
-    return state.status == Cooling && nowMs >= 0 && state.cooldownUntilMs > nowMs
-            ? state.cooldownUntilMs - nowMs : 0;
 }
 
 // Positive PID only. Successful pidfd descriptors are closed before returning.

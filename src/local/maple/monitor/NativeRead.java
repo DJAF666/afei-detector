@@ -14,8 +14,10 @@ final class NativeRead {
         }
     }
 
-    /** 一个已核对自身槽的驱动计数窗口，或单元素错误码；只能在独立的采样线程调用。 */
-    static native long[] graphicsWindow();
+    /** 每轮独占一个采样器；窗口读取结束后才能释放。 */
+    static native long graphicsStart();
+    static native long[] graphicsWindow(long handle);
+    static native void graphicsStop(long handle);
 
     /** 正 PID 的 pidfd_open 与 kill(pid, 0) 状态：成功为 0，失败为负 errno，缺接口为 null。 */
     static native int[] pidStatus(int pid);
@@ -27,6 +29,11 @@ final class NativeRead {
     static native void pidScanRelease(long handle, int candidate);
     /** 停止 worker、等待退出并释放句柄；调用后不得再次传入该句柄。 */
     static native void pidScanStop(long handle);
+    /** 独立的跨调用有界发现器；仅执行只读查询，由 CrossScanner 管理生命周期。 */
+    static native long crossScanStart();
+    /** 版本 1 的控制结果、扫描进度及最多三个四次复核窗口，时间为开机毫秒。 */
+    static native long[] crossScanSnapshot(long handle);
+    static native void crossScanStop(long handle);
     static native int libraries();
     static native long monotonic(boolean includeSleep);
     static native long clockCost();

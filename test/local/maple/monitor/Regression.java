@@ -48,6 +48,15 @@ public final class Regression {
         suite.classEvidence();
         suite.inputs();
         suite.graphics();
+        suite.renderTolerance();
+        suite.renderIdle(0);
+        suite.renderIdle(1);
+        suite.renderSfGroups();
+        suite.renderBoundaries();
+        suite.renderDelivery();
+        suite.renderEnvelope();
+        suite.renderPortCases();
+        suite.renderPropertyFailure();
         suite.renderReplay();
         suite.renderSummary();
         suite.renderGaps();
@@ -67,6 +76,7 @@ public final class Regression {
         suite.processReports();
         suite.pidChecks();
         suite.crossReports();
+        suite.assertions += CrossScanTest.run(suite.book);
         suite.processViews();
         System.out.println("PASS assertions=" + suite.assertions + " checks=" + suite.book.checks
                 + " inventories=" + suite.book.inventories + " matrix=" + suite.book.rules.size());
@@ -103,10 +113,11 @@ public final class Regression {
                 && book.periods.get("native_gpu") == 100, "both rendering points are live");
         RuleBook.Rule pid = book.rules.get(113);
         check(book.rules.get(112).enabled() && pid.enabled() && pid.multiTarget() && pid.rounds == 5
-                && pid.grade == RuleBook.ALERT && !pid.paired && book.rules.get(114).mode.equals("window")
-                && book.periods.get("process_status") == 200, "own domain and PID live, cross-check offline");
-        check(book.checks == 70 && book.inventories == 2 && book.periods.size() == 33, "active catalog");
-        check(book.windows == 4 && book.rules.size() - book.checks - book.inventories - book.windows == 39,
+                && pid.grade == RuleBook.ALERT && !pid.paired && book.rules.get(114).enabled()
+                && book.rules.get(114).multiTarget() && book.periods.get("process_status") == 200,
+                "own domain, PID and cross-call checks live");
+        check(book.checks == 71 && book.inventories == 2 && book.periods.size() == 33, "active catalog");
+        check(book.windows == 3 && book.rules.size() - book.checks - book.inventories - book.windows == 39,
                 "offline windows separate from unbound catalog");
         check(book.rules.get(109).gap(30000) == 60500, "slow source");
         try {
@@ -494,17 +505,260 @@ public final class Regression {
         check(g.accept(1, Double.NaN, 0, true) == 0 && g.accept(2, 120, 0, true) == 111, "isolated gap");
     }
 
+    private static final int GPU_HEADER = 7;
+
+    private static long[] gpuEnvelope(long start, long duration, long sequence) {
+        long[] frame = new long[GPU_HEADER + 99 * 5];
+        frame[0] = start;
+        frame[1] = start + duration;
+        frame[2] = 2_000_000L;
+        frame[3] = sequence;
+        frame[4] = start / 1_000_000L;
+        frame[5] = frame[1] / 1_000_000L;
+        frame[6] = 99;
+        return frame;
+    }
+
+    private static long[] gpuFrame(long[] counters, long duration, long completed, long changes) {
+        long[] frame = gpuEnvelope(counters[0], duration, ++counters[3]);
+        int p = GPU_HEADER;
+        frame[p] = counters[1];
+        frame[p + 1] = counters[2];
+        frame[p + 2] = frame[p] + Math.max(completed, changes);
+        frame[p + 3] = frame[p + 1] + completed;
+        frame[p + 4] = changes;
+        counters[0] = frame[1];
+        counters[1] = frame[p + 2];
+        counters[2] = frame[p + 3];
+        return frame;
+    }
+
+    private void renderTolerance() {
+        // duration, completed, difference, accepted: fixed 2/s inclusive, independent of window length.
+        long[][] cases = {
+                {300_000_000L, 30, 0, 1}, {300_000_000L, 30, 1, 0}, {300_000_000L, 30, 2, 0},
+                {500_000_000L, 50, 1, 1}, {500_000_000L, 50, 2, 0},
+                {1_000_000_000L, 100, 1, 1}, {1_000_000_000L, 100, 2, 1},
+                {1_000_000_000L, 100, 3, 0},
+                {333_333_333L, 33, 1, 0}, {333_333_333L, 33, 2, 0},
+                {999_999_999L, 100, 1, 1}, {999_999_999L, 100, 2, 0}
+        };
+        for (long[] point : cases) {
+            GpuWindows windows = new GpuWindows();
+            long[] counters = {1_000_000_000L, 10, 10, 0};
+            for (int index = 0; index < 6; index++) {
+                GpuWindows.Frame frame = windows.decode(gpuFrame(counters, point[0], point[1], point[1] - point[2]));
+                int expected = point[3] == 1 && index == 5 ? 1 : 0;
+                check(frame.hits.size() == expected,
+                        "SF fixed tolerance ns=" + point[0] + " difference=" + point[2] + " frame=" + index);
+                if (expected != 0) check(frame.hits.get(0).number == GpuWindows.SF
+                        && frame.hits.get(0).slot == 1, "tolerance confirms SF, not GPU");
+            }
+        }
+    }
+
+    private void renderIdle(long idleChanges) {
+        Engine engine = new Engine(book);
+        GpuWindows windows = new GpuWindows();
+        long[] counters = {1_000_000_000L, 10, 10, 0};
+        for (int index = 0; index < 12; index++) {
+            engine.acceptGraphics("self", (index + 1) * 300L,
+                    windows.decode(gpuFrame(counters, 300_000_000L, 30, 0)));
+        }
+        check(engine.snapshot(3600).triggers == 1 && engine.snapshot(3600).findings.size() == 1,
+                "GPU history ready before zero completion, SOP changes=" + idleChanges);
+        for (int index = 0; index < 4; index++) {
+            GpuWindows.Frame idle = windows.decode(gpuFrame(counters, 300_000_000L, 0, idleChanges));
+            check(idle.hits.size() == 1 && idle.hits.get(0).number == GpuWindows.GPU,
+                    "valid zero completion uses rolling median, SOP changes=" + idleChanges);
+            long now = 3900L + index * 300L;
+            engine.acceptGraphics("self", now, idle);
+            Engine.Snapshot snapshot = engine.snapshot(now);
+            check(snapshot.triggers == index + 2 && snapshot.findings.size() == 1
+                    && snapshot.findings.get(0).times == index + 2, "zero completion counts until median falls");
+        }
+        GpuWindows.Frame active = windows.decode(gpuFrame(counters, 300_000_000L, 30, 0));
+        check(active.hits.size() == 1 && active.hits.get(0).number == GpuWindows.GPU,
+                "positive completion can still confirm a valid historical median");
+        engine.acceptGraphics("self", 5100, active);
+        check(engine.snapshot(5100).triggers == 6 && engine.snapshot(5100).findings.size() == 1
+                && engine.snapshot(5100).findings.get(0).times == 6, "resumed GPU updates existing history");
+        for (int index = 0; index < 6; index++) {
+            GpuWindows.Frame idle = windows.decode(gpuFrame(counters, 300_000_000L, 0, idleChanges));
+            check(idle.hits.isEmpty(), "idle samples age the rolling median without triggering");
+            engine.acceptGraphics("self", 5400L + index * 300L, idle);
+        }
+        GpuWindows.Frame cooled = windows.decode(gpuFrame(counters, 300_000_000L, 30, 0));
+        check(cooled.hits.isEmpty(), "one positive window cannot revive the median after six idle samples");
+        engine.acceptGraphics("self", 7200, cooled);
+        check(engine.snapshot(7200).triggers == 6 && engine.snapshot(7200).findings.size() == 1
+                && engine.snapshot(7200).findings.get(0).times == 6, "aged median preserves earlier history without new triggers");
+    }
+
+    private void renderDelivery() {
+        GpuWindows windows = new GpuWindows();
+        Engine engine = new Engine(book);
+        for (int i = 0; i < 9; i++) {
+            long[] f = gpuFrame(i);
+            slot(f, 26, 100 + i * 30L, 30);
+            GpuWindows.Frame next = windows.decode(f);
+            long now = (i + 1) * 300L;
+            engine.acceptGraphics("self", now, next);
+            check(next.hits.size() == (i == 5 || i == 8 ? 1 : 0), "duplicates preserve SF progress");
+            engine.acceptGraphics("self", now + 1, windows.decode(f));
+            check(engine.snapshot(now + 1).samples.get(106).time == now, "duplicate must not refresh status");
+            if (i == 4) engine.acceptGraphics("self", now + 2, windows.decode(gpuFrame(1)));
+        }
+        check(engine.snapshot(2701).triggers == 2, "duplicate and old sequence cannot trigger");
+        long[] delayed = gpuFrame(7);
+        delayed[3] = 25;
+        check(windows.decode(delayed) == GpuWindows.SKIPPED, "old timestamp cannot advance the watermark");
+        for (int i = 9; i < 12; i++) {
+            long[] next = gpuFrame(i);
+            slot(next, 26, 100 + i * 30L, 30);
+            check(windows.decode(next).hits.size() == (i == 11 ? 1 : 0), "delayed frame preserves valid history");
+        }
+        windows.reset();
+        for (int i = 0; i < 11; i++) {
+            long[] f = gpuFrame(i);
+            if (i >= 5) f[3]++;
+            slot(f, 26, 100 + i * 30L, 30);
+            check(windows.decode(f).hits.size() == (i == 10 ? 1 : 0), "jump breaks history, keeps new window");
+        }
+    }
+
+    private void renderEnvelope() {
+        for (int field : new int[]{3, 4, 5, 6}) {
+            long[] f = gpuFrame(0);
+            slot(f, 26, 100, 30);
+            if (field == 3) f[field] = 0;
+            if (field == 4) f[field]++;
+            if (field == 5) f[field]--;
+            if (field == 6) f[field] = 25;
+            GpuWindows.Frame frame = new GpuWindows().decode(f);
+            String reason = field == 4 || field == 5 ? "GPU_SELF" : "GPU_FORMAT";
+            check(frame.hits.isEmpty() && reason.equals(frame.sf.detail) && reason.equals(frame.gpu.detail),
+                    "invalid native metadata " + field);
+        }
+        GpuWindows windows = new GpuWindows();
+        for (int i = 0; i < 6; i++) {
+            long[] f = gpuFrame(i);
+            f[2] = 0;
+            f[6] = 26;
+            slot(f, 26, 100 + i * 30L, 30);
+            check(windows.decode(f).hits.size() == (i == 5 ? 1 : 0), "zero poll gap and last valid slot");
+        }
+        long[] old = new long[3 + 99 * 5];
+        check(windows.decode(old).sf.detail.equals("GPU_FORMAT"), "reject old JNI layout");
+    }
+
+    private void renderBoundaries() {
+        for (long pause : new long[]{100_000_000L, 100_000_001L}) {
+            GpuWindows windows = new GpuWindows();
+            long[] counters = {1_000_000_000L, 10, 10, 0};
+            for (int i = 0; i < 6; i++) {
+                if (i == 3) counters[0] += pause;
+                long[] frame = gpuFrame(counters, 300_000_000L, 30, 30);
+                frame[2] = 50_000_000L;
+                check(windows.decode(frame).hits.size() == (i == 5 && pause == 100_000_000L ? 1 : 0),
+                        "SF pause and poll boundaries");
+            }
+        }
+        GpuWindows windows = new GpuWindows();
+        for (int i = 0; i < 5; i++) {
+            long[] frame = gpuFrame(i);
+            frame[GPU_HEADER + 4] = -3;
+            windows.decode(frame);
+        }
+        // Five explicit zeros and five 160/s windows have median 80. Missing rows have no history.
+        for (int i = 5; i < 12; i++) {
+            long[] frame = gpuFrame(i);
+            for (int id = 1; id <= 2; id++) {
+                int p = GPU_HEADER + (id - 1) * 5;
+                frame[p] = frame[p + 1] = 1 + 48L * i;
+                frame[p + 2] = frame[p + 3] = frame[p] + 48;
+            }
+            GpuWindows.Frame result = windows.decode(frame);
+            check(result.hits.size() == (i == 11 ? 1 : 0), "zero slot versus missing slot");
+            if (i == 11) check(result.hits.get(0).slot == 1, "only observed zero slots seed the median");
+        }
+        long[] stale = gpuFrame(12);
+        check(windows.decode(stale, stale[1] + 1_500_000_001L).sf.detail.equals("GPU_GAP"), "stale frame");
+    }
+
+    private void renderPropertyFailure() {
+        long[][] values = {{-6, -1, 1}, {-6, -1, 13}, {-6, -1, 22}, {-6, 1, 0},
+                {-6, 1, 13}, {-6, 0, 0}, {-6, -1}, {-7, -1, 13}};
+        String[] reasons = {"GPU_PROPERTY_EPERM", "GPU_PROPERTY_EACCES", "GPU_PROPERTY:rc=-1,errno=22",
+                "GPU_PROPERTY:rc=1,errno=0", "GPU_FORMAT", "GPU_FORMAT", "GPU_FORMAT", "GPU_FORMAT"};
+        for (int n = 0; n < values.length; n++) {
+            GpuWindows w = new GpuWindows();
+            long[] counters = {1_000_000_000L, 40, 40, 0};
+            for (int i = 0; i < 5; i++) w.decode(gpuFrame(counters, 300_000_000L, 30, 30));
+            GpuWindows.Frame missing = w.decode(values[n]);
+            check(missing.sf.state == Engine.State.UNAVAILABLE && missing.gpu.state == Engine.State.UNAVAILABLE
+                    && reasons[n].equals(missing.sf.detail) && reasons[n].equals(missing.gpu.detail),
+                    "property status distinct " + n);
+            check(missing.hits.isEmpty() && missing.delayMs == 3000, "no property result is a hit " + n);
+            check(w.decode(gpuFrame(counters, 300_000_000L, 30, 30)).hits.isEmpty(),
+                    "cannot bridge a failed property read " + n);
+        }
+    }
+
+    private void renderPortCases() {
+        GpuWindows windows = new GpuWindows();
+        long[] errors = {-2, -6, -7, -3, -4};
+        String[] reasons = {"GPU_OPEN", "GPU_PROPERTY", "GPU_MAP", "GPU_FORMAT", "GPU_SELF"};
+        for (int i = 0; i < errors.length; i++) {
+            GpuWindows.Frame frame = windows.decode(new long[]{errors[i]});
+            check(frame.hits.isEmpty() && frame.sf.state == Engine.State.UNAVAILABLE
+                    && frame.gpu.state == Engine.State.UNAVAILABLE && reasons[i].equals(frame.sf.detail)
+                    && reasons[i].equals(frame.gpu.detail), "unavailable at " + reasons[i]);
+        }
+        for (int rate : new int[]{79, 80, 160, 161}) {
+            windows.reset();
+            for (int i = 0; i < 14; i++) {
+                // Matching SF rates on windows 11 and 13 must not erase earlier GPU hits.
+                int sop = i == 10 || i == 12 ? rate : 0;
+                int result = windows.accept(29, rate, sop, true);
+                boolean hit = rate >= 80 && rate <= 160 && i == 13;
+                check(result == (hit ? GpuWindows.GPU : 0), "inclusive median, non-adjacent hits " + rate);
+            }
+        }
+        for (int rate : new int[]{19, 20, 170, 171}) {
+            windows.reset();
+            for (int i = 0; i < 6; i++) {
+                boolean hit = rate >= 20 && rate <= 170 && i == 5;
+                check(windows.accept(29, rate, rate, true) == (hit ? GpuWindows.SF : 0), "SF bounds " + rate);
+            }
+        }
+    }
+
+    private void renderSfGroups() {
+        GpuWindows windows = new GpuWindows();
+        long[] counters = {1_000_000_000L, 10, 10, 0};
+        for (int index = 0; index < 7; index++) {
+            GpuWindows.Frame frame = windows.decode(gpuFrame(counters, 300_000_000L, 30, index == 3 ? 0 : 30));
+            check(frame.hits.size() == (index == 6 ? 1 : 0), "completed SF groups survive a valid non-SF window");
+        }
+        windows.reset();
+        for (int index = 0; index < 3; index++) {
+            check(windows.decode(gpuFrame(counters, 300_000_000L, 30, 30)).hits.isEmpty(), "first SF group after reset");
+        }
+        check(windows.decode(new long[]{-5}).sf.state == Engine.State.UNAVAILABLE, "sampling gap remains unavailable");
+        for (int index = 0; index < 6; index++) {
+            GpuWindows.Frame frame = windows.decode(gpuFrame(counters, 300_000_000L, 30, 30));
+            check(frame.hits.size() == (index == 5 ? 1 : 0), "sampling gap discards previously completed SF groups");
+        }
+    }
+
     // 300 ms 内完成 30 次，SOP 可逐次变化，也可合并变化。未填槽保持全零。
     private static long[] gpuFrame(int index) {
-        long[] data = new long[3 + 99 * 5];
-        data[0] = 1_000_000_000L + index * 300_000_000L;
-        data[1] = data[0] + 300_000_000L;
-        data[2] = 2_000_000L;
-        return data;
+        return gpuEnvelope(1_000_000_000L + index * 300_000_000L, 300_000_000L, index + 1L);
     }
 
     private static void slot(long[] data, int id, long counter, long changes) {
-        int p = 3 + (id - 1) * 5;
+        int p = GPU_HEADER + (id - 1) * 5;
         data[p] = data[p + 1] = counter;
         data[p + 2] = data[p + 3] = counter + 30;
         data[p + 4] = changes;
@@ -901,6 +1155,7 @@ public final class Regression {
         pidScanFrames();
         pidScanSources();
         pidScanCoverage();
+        pidContinuousCoverage();
         pidScanFailures();
         pidScanHistory();
         pidScannerLifecycle();
@@ -941,7 +1196,7 @@ public final class Regression {
                 {1, 6, 65536, 1, 0, 0, 0, 0}, {1, 0, 65535, 1, 0, 0, 0, 0},
                 {1, 0, 262145, 1, 0, 0, 0, 0}, {1, 0, 65536, 0, 0, 0, 0, 0},
                 {1, 0, 65536, 65537, 0, 0, 0, 0}, {1, 0, 65536, 1, -1, 0, 0, 0},
-                {1, 0, 65536, 1, 4, 0, 0, 0}, {1, 0, 65536, 1, 0, -1, 0, 0},
+                {1, 0, 65536, 1, Integer.MAX_VALUE + 1L, 0, 0, 0}, {1, 0, 65536, 1, 0, -1, 0, 0},
                 {1, 2, 65536, 1, 3, 196608, -1, 0}, {1, 2, 65536, 1, 3, 196608, 300001, 0},
                 {1, 2, 65536, 1, 3, 196608, Long.MAX_VALUE, 0}, {1, 1, 65536, 52, 0, 51, 0, 0},
                 {1, 1, 65536, 52, 0, 51, 0, -1}, {1, 1, 65536, 52, 0, 51, 0, 65537},
@@ -951,9 +1206,14 @@ public final class Regression {
             check(sample.status == -1 && !sample.healthy() && "PID_SCAN_FORMAT".equals(sample.problem),
                     "reject malformed native snapshot");
         }
-        check(scanFrame(PidScan.COOLDOWN, 0).cooldownRemainingMs == 300000, "five minute cooldown boundary");
+        check(scanFrame(PidScan.COOLDOWN, 0).cooldownRemainingMs == 300000, "legacy cooldown frame remains compatible");
         check(PidScan.decode(new long[]{1, 0, 262144, 262144, 3, Long.MAX_VALUE, 0, 0}).healthy(),
                 "bounded cursor and cumulative 64-bit visit count");
+        for (int rounds : new int[]{4, 100, Integer.MAX_VALUE}) {
+            PidScan continuous = PidScan.decode(new long[]{1, 0, 65536, 1, rounds, Long.MAX_VALUE, 0, 0});
+            check(continuous.healthy() && continuous.rounds == rounds && continuous.cooldownRemainingMs == 0,
+                    "continuous scan accepts cumulative rounds without cooldown " + rounds);
+        }
     }
 
     private void pidScanSources() {
@@ -1022,6 +1282,23 @@ public final class Regression {
         PidCoverage.Check found = engine.snapshot(8001).pid.automatic;
         check(found.result == PidCoverage.Result.PENDING && found.source == PidWindow.Source.RANGE,
                 "automatic comparison freezes the actual candidate source");
+    }
+
+    private void pidContinuousCoverage() {
+        Engine engine = new Engine(book);
+        PidWindow auto = new PidWindow(0);
+        long now = 1000;
+        for (int rounds : new int[]{3, 4, 20, Integer.MAX_VALUE}) {
+            PidScan scan = PidScan.decode(new long[]{1, PidScan.SCANNING, 65536, 52,
+                    rounds, 65536L * rounds + 51, 0, 0});
+            engine.acceptPids("self", now, scanned(auto, now, null, scan, -3, -1));
+            Engine.Snapshot snapshot = engine.snapshot(now);
+            check(snapshot.pid.scan.rounds == rounds && snapshot.pid.candidates == 0
+                    && snapshot.valid == 0 && snapshot.triggers == 0
+                    && "PID_SCANNING".equals(snapshot.samples.get(113).value.detail),
+                    "continuous discovery stays searching rather than clear or malformed " + rounds);
+            now += 1000;
+        }
     }
 
     private void pidScanFailures() {

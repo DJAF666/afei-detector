@@ -272,9 +272,16 @@ final class EvidencePanel {
     }
 
     private static int reason(String code) {
+        if (code.startsWith("GPU_PROPERTY:")) return R.string.gpu_property_failed;
         if (code.startsWith("GPU_WARMUP:")) return R.string.gpu_warmup;
         if (code.startsWith("BASELINE:")) return R.string.baseline_wait;
         switch (code) {
+            case "CROSS_SCANNING": return R.string.cross_scanning;
+            case "CROSS_UNSUPPORTED": return R.string.cross_unsupported;
+            case "CROSS_CONTROL": return R.string.cross_control;
+            case "CROSS_READ": return R.string.cross_read;
+            case "CROSS_FORMAT": return R.string.cross_format;
+            case "CROSS_STALE": return R.string.cross_stale;
             case "PID_NOT_CANDIDATE": return R.string.pid_not_candidate;
             case "PID_SCANNING": return R.string.pid_scan_pending;
             case "PID_SCAN_COOLDOWN": return R.string.pid_scan_cooldown;
@@ -296,6 +303,11 @@ final class EvidencePanel {
             case "PID_CHANGED": return R.string.pid_changed;
             case "PID_GAP": return R.string.pid_gap;
             case "GPU_GAP": return R.string.gpu_gap;
+            case "GPU_OPEN": return R.string.gpu_open;
+            case "GPU_PROPERTY": return R.string.gpu_property;
+            case "GPU_PROPERTY_EPERM": return R.string.gpu_property_eperm;
+            case "GPU_PROPERTY_EACCES": return R.string.gpu_property_eacces;
+            case "GPU_MAP": return R.string.gpu_map;
             case "GPU_FORMAT": return R.string.gpu_format;
             case "GPU_SELF": return R.string.gpu_self;
             case "GPU_IDLE": return R.string.gpu_idle;

@@ -56,7 +56,11 @@ final class FindingList {
         String label = context.getString(R.string.finding_title, details.grade(primary), primary.sample.rule.title);
         MonitorPanel.setText(title, label);
         String summary = context.getString(R.string.group_summary, group.records.size(), group.triggers);
-        if (primary.sample.process == null && !group.collectorPids.isEmpty()) {
+        if (primary.sample.cross != null) {
+            Set<Integer> targets = new HashSet<>();
+            for (Engine.Finding record : group.records) targets.add(record.sample.cross.pid);
+            summary = context.getString(R.string.cross_group_targets, targets.size(), summary);
+        } else if (primary.sample.process == null && !group.collectorPids.isEmpty()) {
             summary = context.getString(R.string.group_processes, group.collectorPids.size(), summary);
         }
         MonitorPanel.setText(row.findViewById(R.id.group_summary), summary);
@@ -98,8 +102,10 @@ final class FindingList {
         Engine.Origin origin = finding.sample.value.origin;
         int slot = finding.sample.slot;
         PidWindow.Hit target = finding.sample.process;
-        pid.setVisibility(target == null && origin == null && slot == 0 ? View.GONE : View.VISIBLE);
+        CrossScan.Hit cross = finding.sample.cross;
+        pid.setVisibility(target == null && cross == null && origin == null && slot == 0 ? View.GONE : View.VISIBLE);
         if (target != null) MonitorPanel.setText(pid, context.getString(R.string.record_target_pid, target.pid));
+        else if (cross != null) MonitorPanel.setText(pid, context.getString(R.string.record_target_pid, cross.pid));
         else if (slot > 0) MonitorPanel.setText(pid, context.getString(R.string.record_slot, slot));
         else if (origin != null) MonitorPanel.setText(pid, context.getString(R.string.record_pid, origin.pid));
         row.setOnClickListener(v -> {

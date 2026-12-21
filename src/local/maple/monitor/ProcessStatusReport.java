@@ -119,6 +119,11 @@ final class ProcessStatusReport {
         return count >= MIN_CONFIRMATIONS && spanMs >= MIN_SPAN_MS;
     }
 
+    // CROSS 使用正 errno；与 PIDFD 的负 errno 编码分开，离线和实时共用同一组合。
+    static boolean crossValues(long before, long exists, long clock, long after) {
+        return before == 13 && exists == 3 && (clock == 0 || clock == 22) && after == 13;
+    }
+
     private boolean cross(String[] row) {
         int mask = number(row[2], 0, CROSS_MASK);
         boolean hit = crossMask == CROSS_MASK && mask == CROSS_MASK;
@@ -129,7 +134,7 @@ final class ProcessStatusReport {
             int before = number(row[i + 1], -1, 4095), exists = number(row[i + 2], -1, 4095);
             int clock = number(row[i + 3], -1, 4095), after = number(row[i + 4], -1, 4095);
             require(time != -1 || (before == -1 && exists == -1 && clock == -1 && after == -1));
-            hit &= time > 0 && before == 13 && exists == 3 && (clock == 0 || clock == 22) && after == 13;
+            hit &= time > 0 && crossValues(before, exists, clock, after);
             if (i > 3) hit &= previous > 0 && time - previous >= MIN_STEP_MS && time - previous <= MAX_AGE_MS;
             previous = time;
         }

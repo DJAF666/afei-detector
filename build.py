@@ -39,16 +39,18 @@ def regression(work):
 
 
 def native_regression(work, clang):
-    source = ROOT / 'test/native/pid_scan_test.cpp'
-    object_file, program = work / 'pid-scan-test.obj', work / 'pid-scan-test.exe'
-    # 与 APK 共用纯状态头文件；无 CRT 的主机回归不是 Android 系统调用实测。
-    run(clang, '--target=x86_64-pc-windows-msvc', '-std=c++17', '-O2',
-        '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-fno-exceptions', '-fno-rtti',
-        '-fno-stack-protector', '-fno-builtin', '-c', source, '-o', object_file)
-    run(clang.parent / 'ld.lld.exe', '-flavor', 'link', '/entry:pid_test_start',
-        '/subsystem:console', '/nodefaultlib', '/out:' + str(program), object_file)
-    run(program)
-    print('PASS native_pid_scan (shared state/limit/budget/control logic, host exit=0)')
+    # 与 APK 共用纯辅助头文件；无 CRT 的主机回归不是 Android 系统调用实测。
+    for name, entry in (('pid_scan', 'pid_test_start'), ('gpu_own', 'gpu_own_test_start'),
+                        ('cross_scan', 'cross_test_start')):
+        source = ROOT / 'test/native' / (name + '_test.cpp')
+        object_file, program = work / (name + '.obj'), work / (name + '.exe')
+        run(clang, '--target=x86_64-pc-windows-msvc', '-std=c++17', '-O2',
+            '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-fno-exceptions', '-fno-rtti',
+            '-fno-stack-protector', '-fno-builtin', '-c', source, '-o', object_file)
+        run(clang.parent / 'ld.lld.exe', '-flavor', 'link', '/entry:' + entry,
+            '/subsystem:console', '/nodefaultlib', '/out:' + str(program), object_file)
+        run(program)
+        print(f'PASS native_{name} (shared production helpers, host exit=0)')
 
 
 def sdk_paths():
@@ -109,6 +111,7 @@ def native_libs(work, clang, minimum):
             '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-fvisibility=hidden', '-fno-exceptions', '-nostdlib++',
             '-Wl,-soname,libobservations.so', '-Wl,-z,defs,-z,max-page-size=16384', '-Wl,-s',
             'native/observations.cpp', 'native/socket_inventory.cpp', 'native/gpu_window.cpp', 'native/pid_scan.cpp',
+            'native/cross_scan.cpp',
             '-ldl', '-o', dest)
         result.append(dest)
     return result
@@ -212,7 +215,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--test-only', action='store_true')
     parser.add_argument('--test-native', action='store_true',
-                        help='Also test native PID scan state on Windows using the installed NDK')
+                        help='Also test native detector helpers on Windows using the installed NDK')
     args = parser.parse_args()
     TEMP.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=TEMP, prefix='build-') as folder:

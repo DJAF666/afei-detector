@@ -63,6 +63,9 @@ void batchBudget(Checks& checks) {
     checks.expect(pid_scan::budgetExhausted(65, 0), 308);
     checks.expect(pid_scan::budgetExhausted(0, -1), 309);
     checks.expect(pid_scan::budgetExhausted(7, -1), 310);
+    checks.expect(pid_scan::kBatchSize == 64 && pid_scan::kBatchBudgetNs == 299001, 311);
+    checks.expect(pid_scan::kBatchPauseNs == 10000000
+            && pid_scan::kBatchPauseNs > pid_scan::kBatchBudgetNs, 312);
 }
 
 void controlsAndConflict(Checks& checks) {
@@ -106,27 +109,40 @@ void candidateLifetime(Checks& checks) {
     checks.expect(pid_scan::nextPid(scan) == 52 && scan.visited == 52, 508);
 }
 
-void cooldownBoundaries(Checks& checks) {
+bool advance(pid_scan::ScanState& scan, int count, int64_t nowMs) {
+    for (int i = 0; i < count; ++i) {
+        if (!pid_scan::ready(scan, nowMs)) return false;
+        pid_scan::nextPid(scan);
+    }
+    return true;
+}
+
+void continuousRounds(Checks& checks) {
     pid_scan::ScanState scan = pid_scan::initialState();
-    scan.rounds = 2;
-    checks.expect(pid_scan::ready(scan, 1000), 601);
-    scan.cursor = scan.limit;
-    pid_scan::nextPid(scan);
-    checks.expect(scan.rounds == 3 && !pid_scan::ready(scan, 1000)
-            && scan.status == pid_scan::Cooling && scan.cooldownUntilMs == 301000, 602);
-    checks.expect(pid_scan::cooldownRemaining(scan, 1000) == 300000, 603);
-    checks.expect(!pid_scan::ready(scan, 300999) && pid_scan::cooldownRemaining(scan, 300999) == 1, 604);
-    checks.expect(pid_scan::ready(scan, 301000) && scan.rounds == 0
-            && scan.cooldownUntilMs == 0 && scan.cursor == 1, 605);
-    checks.expect(pid_scan::cooldownRemaining(scan, 301000) == 0, 606);
-    scan.rounds = 3;
-    pid_scan::hold(scan, 51);
-    checks.expect(!pid_scan::ready(scan, 500000) && scan.status == pid_scan::Holding
-            && scan.cooldownUntilMs == 0, 607);
-    pid_scan::release(scan, 51);
-    checks.expect(!pid_scan::ready(scan, 500001) && scan.status == pid_scan::Cooling
-            && scan.cooldownUntilMs == 800001, 608);
-    checks.expect(pid_scan::cooldownRemaining(scan, -1) == 0, 609);
+    checks.expect(advance(scan, scan.limit * 3, 1000), 601);
+    checks.expect(scan.rounds == 3 && scan.cursor == 1 && scan.visited == 196608, 602);
+    checks.expect(pid_scan::ready(scan, 1000) && scan.status == pid_scan::Scanning, 603);
+    checks.expect(advance(scan, scan.limit, 1000)
+            && scan.rounds == 4 && scan.cursor == 1 && scan.visited == 262144, 604);
+    checks.expect(advance(scan, scan.limit * 4, 1001)
+            && scan.rounds == 8 && scan.cursor == 1 && scan.visited == 524288, 605);
+    scan.status = pid_scan::Cooling;
+    checks.expect(pid_scan::ready(scan, 1002) && scan.status == pid_scan::Scanning, 606);
+}
+
+void lateCandidate(Checks& checks) {
+    pid_scan::ScanState scan = pid_scan::initialState();
+    checks.expect(advance(scan, scan.limit * 3, 1000), 611);
+    // The target begins producing a conflict only after the original three-round boundary.
+    for (int i = 0; i < 64 && pid_scan::ready(scan, 1001); ++i) {
+        const int pid = pid_scan::nextPid(scan);
+        if (pid == 51 && pid_scan::conflict({-3, -1, true, true})) pid_scan::hold(scan, pid);
+    }
+    checks.expect(scan.status == pid_scan::Holding && scan.candidate == 51
+            && scan.rounds == 3 && scan.cursor == 52 && scan.visited == 196659, 612);
+    checks.expect(!pid_scan::ready(scan, 301001) && scan.visited == 196659, 613);
+    checks.expect(pid_scan::release(scan, 51) && pid_scan::ready(scan, 301001), 614);
+    checks.expect(pid_scan::nextPid(scan) == 52 && scan.visited == 196660, 615);
 }
 
 void failureBoundaries(Checks& checks) {
@@ -142,12 +158,25 @@ void failureBoundaries(Checks& checks) {
     }
     pid_scan::ScanState negative = pid_scan::initialState();
     checks.expect(!pid_scan::ready(negative, -1) && negative.status == pid_scan::ReadError, 731);
-    pid_scan::ScanState overflow = pid_scan::initialState();
-    checks.expect(!pid_scan::ready(overflow, INT64_MAX) && overflow.status == pid_scan::ReadError, 732);
-    pid_scan::ScanState boundary = pid_scan::initialState();
-    boundary.rounds = 3;
-    checks.expect(!pid_scan::ready(boundary, INT64_MAX - pid_scan::kCooldownMs)
-            && boundary.status == pid_scan::Cooling && boundary.cooldownUntilMs == INT64_MAX, 733);
+    pid_scan::ScanState maximumTime = pid_scan::initialState();
+    checks.expect(pid_scan::ready(maximumTime, INT64_MAX)
+            && maximumTime.status == pid_scan::Scanning, 732);
+}
+
+void counterBoundaries(Checks& checks) {
+    pid_scan::ScanState scan = pid_scan::initialState();
+    scan.cursor = scan.limit;
+    scan.rounds = INT_MAX - 1;
+    scan.visited = UINT64_MAX - 1;
+    checks.expect(pid_scan::ready(scan, INT64_MAX) && pid_scan::nextPid(scan) == scan.limit
+            && scan.rounds == INT_MAX && scan.visited == UINT64_MAX && scan.cursor == 1, 741);
+    scan.cursor = scan.limit;
+    checks.expect(pid_scan::ready(scan, INT64_MAX) && pid_scan::nextPid(scan) == scan.limit
+            && scan.rounds == INT_MAX && scan.visited == UINT64_MAX && scan.cursor == 1, 742);
+    pid_scan::hold(scan, scan.limit);
+    checks.expect(!pid_scan::ready(scan, INT64_MAX) && scan.candidate == scan.limit, 743);
+    checks.expect(pid_scan::release(scan, scan.limit) && pid_scan::ready(scan, INT64_MAX)
+            && pid_scan::nextPid(scan) == 1 && scan.cursor == 2 && scan.rounds == INT_MAX, 744);
 }
 }  // namespace
 
@@ -159,8 +188,10 @@ extern "C" int pid_test_start() {
     batchBudget(checks);
     controlsAndConflict(checks);
     candidateLifetime(checks);
-    cooldownBoundaries(checks);
+    continuousRounds(checks);
+    lateCandidate(checks);
     failureBoundaries(checks);
+    counterBoundaries(checks);
     if (checks.firstFailure != 0) return checks.firstFailure;
 #if defined(MAPLE_PID_TEST_COUNT)
     return checks.count;
